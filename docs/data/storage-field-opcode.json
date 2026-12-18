@@ -1,0 +1,12 @@
+{
+  "script_sha256": "139cf809a4cb08cb1e5ed7e014f2ef65b86dff781c897e5d95f6e4288b7286ce",
+  "image_sha256": "166bbdd475930e5fc2f15035435505fc999e07d8a2d915595246f45fe0bff59b",
+  "located_decoder_sla_sha256": "5315e7cdb409c02eeb8128bb707baf0dd7bed6d314e60dd9a9fafbccc73cf366",
+  "scope": "Bounded static disassembly of the page override and one byte comparison. The physical address is derived from the instruction operands. No instruction execution, field interpretation or hardware validation.",
+  "address": "0xc13ffe",
+  "instruction": "extp 0x380, #0x1 length=4",
+  "next_address": "0xc14002",
+  "access": "cmpb RL2,0x23e3 length=4",
+  "read_address": "0xe023e3",
+  "read_width_bytes": 1
+}

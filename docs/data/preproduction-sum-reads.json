@@ -1,0 +1,48 @@
+{
+  "rom_source_copy_records": 789,
+  "zero_fill_records": 42,
+  "recognized_read_tuples": 3418,
+  "computed_read_tuples": 92,
+  "neighbor_direct_pcs": [
+    "0xc08f82",
+    "0xc09caa",
+    "0xc4e6d2"
+  ],
+  "scope": "Exact I414DA01. Bounded constant-address forms at aligned offsets below 0x80000, five indexed loads over byte inputs in bounded fixtures, neighbor comparison and accumulator update. No exhaustive alias or runtime proof.",
+  "image_sha256": "dcbe56fe371c777fb6523274244d5a3bb5badddaf471cde6fab28d13dbfe90ce",
+  "script_sha256": "7dfa8e7d29e730e129cddf223c3bf6c17a749819f1336fea37f03f3ae8fc5ee3",
+  "host_script_sha256": "2eae9170f6531da86e0fa88c5b529836b88b7055a18d8ad4006b16ac491389a5",
+  "located_decoder_sla_sha256": "5315e7cdb409c02eeb8128bb707baf0dd7bed6d314e60dd9a9fafbccc73cf366",
+  "parent_script_sha256": "fdf1b06db111a836b811dbe23699e987862062915d69c632522f30c54ab449a0",
+  "shim_sha256": "a763cb74185ed2e3787f90eb118c1bcd87eb31350e16bba100474a6ebe737f81",
+  "indexed": [
+    {
+      "pc": "0xc1aaa0",
+      "first": "0xb954",
+      "last_inclusive": "0xbb53"
+    },
+    {
+      "pc": "0xc1b44e",
+      "first": "0xb97e",
+      "last_inclusive": "0xbb7d"
+    },
+    {
+      "pc": "0xc30686",
+      "first": "0xb986",
+      "last_inclusive": "0xbb85"
+    },
+    {
+      "pc": "0xc48820",
+      "first": "0xb9b6",
+      "last_inclusive": "0xbbb5"
+    },
+    {
+      "pc": "0xc1b7d4",
+      "first": "0xb976",
+      "last_inclusive": "0xbb75"
+    }
+  ],
+  "indexed_cases": 1280,
+  "neighbor_comparison_cases": 4,
+  "accumulator_read_modify_write_cases": 1
+}

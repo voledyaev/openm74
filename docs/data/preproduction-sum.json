@@ -1,0 +1,9 @@
+{
+  "scope": "Stock initializer fragment and individually invoked dispatch in private emulated memory. All state-byte values and a full offset cycle. No hardware scheduling or external state changes.",
+  "image_sha256": "dcbe56fe371c777fb6523274244d5a3bb5badddaf471cde6fab28d13dbfe90ce",
+  "script_sha256": "ce5989236d133eb2d05dd3b84898e936b898d5ccfefc8d0a0ba259fc114d2309",
+  "parent_script_sha256": "fdf1b06db111a836b811dbe23699e987862062915d69c632522f30c54ab449a0",
+  "shim_sha256": "a763cb74185ed2e3787f90eb118c1bcd87eb31350e16bba100474a6ebe737f81",
+  "located_decoder_sla_sha256": "5315e7cdb409c02eeb8128bb707baf0dd7bed6d314e60dd9a9fafbccc73cf366",
+  "result": "PREPRODUCTION_SUM_PASS active=210 inactive=221 independent_page=1 consecutive=65538"
+}

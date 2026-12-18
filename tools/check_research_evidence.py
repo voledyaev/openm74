@@ -55,6 +55,9 @@ def check():
         script = scripts[name]
         if report["script_sha256"] != digest(script) or not report.get("scope"):
             raise ValueError(f"{path.name}: stale script hash or missing model scope")
+        if (name == "storage-initializer"
+                and report.get("sequence_script_sha256") != digest(scripts["storage-sequence"])):
+            raise ValueError(f"{path.name}: missing/stale injected-event driver")
         # Check the whole inherited implementation, not only the entry script.
         recorded = {value for key, value in report.items() if key.endswith("_sha256")}
         current = script

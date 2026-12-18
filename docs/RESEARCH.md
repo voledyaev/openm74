@@ -53,6 +53,7 @@ of independently tested boards. Metadata only is committed:
 | Injected nested returns and sentinel defaults | [alternative-startup.json](data/alternative-startup.json) |
 | Descriptor checksum and connected nested restores | [alternative-descriptor.json](data/alternative-descriptor.json) |
 | Read-mode repair and dropped-write effects | [redundant-descriptor.json](data/redundant-descriptor.json) |
+| Storage-field instruction encoding | [storage-field-opcode.json](data/storage-field-opcode.json) |
 
 Reports describe different scopes: numerical models, bounded p-code, static traversal and
 synthetic peripheral effects. Case totals are not interchangeable and must not be added
@@ -72,7 +73,7 @@ uv run python tools/check_can_fifo_barrier.py
 uv run python tools/check_docs_parity.py
 ```
 
-The evidence checker verifies all 18 archived JSON reports against script ancestry and
+The evidence checker verifies all 19 archived JSON reports against script ancestry and
 corpus references. It does not rerun firmware. The CRC command without image arguments
 checks mathematics only and explicitly reports the missing firmware-specific check.
 These checks run in CI alongside the production engine checks.
@@ -100,6 +101,111 @@ Ghidra can exit successfully after a script error. Do not update archived hashes
 after editing a script: rerun the relevant wrapper and review the new scope/result.
 No maintained experiment depends on a private chat archive or a scratch listing.
 
+## Storage-field instruction boundary
+
+On the reviewed I444GI04, the 4 bytes starting at `0xC13FFE` encode immediate
+`EXTP` with page `0x380` for 1 following instruction. The next instruction
+starts at `0xC14002`. The operand uses all 10 page bits. The check below reads
+the exact image and applies the instruction encoding from the manufacturer's
+manual, printed page 79. [Infineon C166 Family Instruction Set](https://www.keil.com/dd/docs/datashts/infineon/c166ism.pdf)
+
+```
+uv run python tools/check_storage_field_opcode.py PATH/TO/I444GI04.bin
+```
+
+The instruction at `0xC14002` is a direct byte comparison, `CMPB`. Its
+memory operand is at offset `0x23E3` on page `0x380`, which resolves to RAM
+address `0xE023E3` in the storage model. It compares 1 byte there with
+`RL2`. Both values depend on runtime state. The address itself is fixed by
+the instructions. The comparison itself does not identify its backing record.
+
+A clean Ghidra 12.1.4 import with the archived `c166.sla` fingerprint
+(`5315e7cdb409c02eeb8128bb707baf0dd7bed6d314e60dd9a9fafbccc73cf366`)
+decoded the same length and operands. To repeat the bounded disassembly,
+append `--ghidra PATH/TO/analyzeHeadless` to the command. The new import
+did not reproduce the archived survey's stop. Its cause and the field's
+meaning remain open. Neither check executed the field handler.
+
+## Field position in saved application data
+
+On the same I444GI04, 2 of the 6 reviewed storage descriptors include RAM byte
+`0xE023E3`. Each entry covers 1 byte. The offset word in every reviewed entry
+agrees with the total length of its preceding fields. Offsets below start at the
+beginning of the packed payload.
+
+| Descriptor | Entry | Payload size in bytes | Field offset in bytes |
+|---|---:|---:|---:|
+| `0xC8169C` | 36 | 315 | 283 |
+| `0xC81864` | 49 | 514 | 415 |
+
+The 12-byte flash record header puts the first layout's field at record offset
+295. In this image, slots 4, 5 and 6 each contain 16 records of 512 bytes.
+All 48 have the expected slot marker and stored additive checksum, and all
+48 contain zero at that offset. The second layout gives a separate payload
+position. The test checks its descriptor in ROM; it has no external serial-memory
+image from which to read that payload.
+
+In the initializer pass starting at `0xC0221A`, the dispatcher reads the table at ROM file offset `0x4000`. It fetches a two-byte tag. For tag 1, the branch to `0xC022E2` adds 12 to the cursor and jumps back to fetch the next tag. This pass therefore skips all six body words without reading them. Tag 6 reads five body words and copies the specified bytes. Execution of the stock table reached its zero terminator at file offset `0x4BB8` after 102 skipped records, 131 copy records and 1,809 byte stores. The write tracker recorded no store to `0xE023E3`.
+
+In a synthetic table, a copy-shaped body inside a tag-1 record specified the field address. A subsequent real copy to the neighboring byte preserved the field. Redirecting that real copy to the field changed its value and was detected by the tracker. The following fill pass starts at `0xC022E8` and reaches the return at `0xC02372`. It reads 25 records of tag 5, four of tag 6 and one of tag 7 at file offset `0x2C56`. Its 12,953 byte stores include a fill ending at `0xE0237F`. Both stock table passes preserve the incoming field byte.
+
+A separate fixture executes the four consecutive internal-storage restore calls from `0xC03266` to `0xC0327E`. With the image's stored records and an initial field value of 165, the values after the four calls are 165, 0, 0, 0. With an all-zero storage area, they are 165, 165, 165, 165. These results describe the modeled read path from its specified entry. The value on power-up remains unknown. [Replay results](data/storage-initializer.json)
+
+On the external-storage branch, the value at the return of the 514-byte descriptor matches the generated serial data, even in the tested checksum-mismatch case. For a fill of `0xFF`, the subsequent application defaults routine stores zero at the field at `0xC084B2`. For a fill of zero, the field already contains zero and the routine is skipped. Both reach the next descriptor with zero. The physical external memory contents remain unknown. [Descriptor replay](data/alternative-descriptor.json)
+
+The next two external descriptor calls were tested separately with an incoming field value of 165. The first (`0xC815D4`) preserved it in all six cases. The second (`0xC8169C`) restored byte 283 from each of three individually valid copies (81, 82 and 83). An all-zero storage model produced zero. An all-`0xFF` model preserved 165. Each value survived the remaining 45 simulated reads up to `0xC0327E`, where both storage paths converge. The model supplies data at the transfer boundary and skips service calls at `0xC0272C`. [Redundant descriptor replay](data/redundant-descriptor.json)
+
+After the four internal-storage calls, execution continued from `0xC0327E` in the same private emulator state. A memory-access filter covering the entire byte range of each access registered no field read before either stopping point. A same-byte control copy triggered one read and one write.
+
+| Internal storage | Marker at `0xE02409` | Bit 0 at `0xFD72` | Next access to the field in the modeled startup |
+|---|---:|---:|---|
+| Stock records | `0x55` | 0 | The field stayed zero until the repeated status wait at `0xC45D70`. |
+| All-zero storage | `0x00` | 0 | `0xC03F40` wrote one zero byte to `0xE023E3`, changing 165 to 0. |
+
+The call at `0xC03C12` runs when the marker differs from `0x55` or the status bit is set. Four isolated controls tested both marker values and both bit states. Three reached the zero store. A further all-zero storage run reversed bit 0 of `0xE02466`, choosing `0xC038D6` in place of `0xC038D2`; it reached the same store.
+
+In the stock runs, the read at `0xC45154` and branch at `0xC45158` test bit 11 of peripheral word `0xFFFF0A`. Holding it clear from the first read gave 66 reads of this word. Holding it set gave 129. Both runs reached the same wait with no further access to the field. Two independent controls set the callback pointers at that first read to the values produced by the stock registration routine. They executed 66 success callbacks or 129 error callbacks respectively and reached the same wait. The original two runs had unset pointers.
+
+At `0xC45D74` the application calls a helper that reads the common status at `0xC4E2`. With status 1, `0xC45D7A` branches back to `0xC45D70`. Each of the four runs observed three consecutive backedges. The loop reads status and services the watchdog. Progress requires a status update from outside the loop. These four wait observations precede modeled event delivery. Interrupts and watchdog service were omitted, SFR updates used private memory, and 35 verified ROM-only checksum loops summed their leading bytes before executing the final iterations. The order of the separate comparison at `0xC14002` remains unknown on hardware. [Startup replay](data/storage-initializer.json)
+
+The interrupt stub at `0xC021B0` jumps to `0xC4559A`. Its wrapper calls worker `0xC4554A` and ends in `RETI`. An additional fixture supplies the completion signal at bit 15 of `0xFFFF04` and the expected private-media effects while the foreground is waiting. It preserves the foreground registers and call stack. A worker invocation with this bit clear left common status at 1. With the callbacks configured, holding bit 11 clear took three admitted worker calls: application instruction `0xC44A4E` stored 0 to `0xC4E2`. Holding bit 11 set took two calls: `0xC44A9A` stored 2. An execution filter observed both word stores. The test did not set common status. In both cases the original foreground left the loop and reached its return at `0xC03DC4` with the field still zero and no field access. With unset callbacks the lower operation completed after two worker calls and the foreground continued waiting at status 1. Signal delivery, media effects and timing on hardware remain unverified.
+
+A direct call at `0xC02452` has its return site at `0xC02456`. A separate replay starts at that site. The next routine reads peripheral word `0x2001C4` at `0xC0C222` and tests bit 8. With the bit clear, one read advanced to `0xC0C22A`. With the bit held set, the poll was still at `0xC0C226` after three reads. Neither prefix touched the field. [Conditional completion and caller results](data/storage-initializer.json)
+
+```
+uv run python tools/check_storage_field_records.py PATH/TO/I444GI04.bin
+uv run python tools/check_storage_field_records.py PATH/TO/I444GI04.bin --ghidra PATH/TO/support/analyzeHeadless
+uv run python tools/check_alternative_descriptor.py PATH/TO/I444GI04.bin --ghidra PATH/TO/support/analyzeHeadless
+uv run python tools/check_redundant_descriptor.py PATH/TO/I444GI04.bin --ghidra PATH/TO/support/analyzeHeadless
+```
+
+## Preproduction I414DA01 byte sum
+
+The dispatch at `0xC29C6E` uses a 35-entry table at `0xC82620`. Its common path at `0xC2A24E` reads one byte via a page pointer and adds it to the word at `0x00BC2C`. The initialization at `0xC16E58` sets the pointer to page `0x300`, offset zero. The code encodes pages through `0x322`, but all 35 handlers mask the offset with `0x3FFF` and compare it to that same unsigned maximum. The branch always selects the byte-sum path for this comparison.
+
+Starting from the initializer at `0xC16E58`, 65538 consecutive invocations in the emulator reused page `0x300`. The first 16384 bytes summed to `0x16C0`. The next invocation read the first byte of the same page again. The page and state remained fixed across the full 16-bit offset wrap. A separate sweep exercised all 256 state bytes, including six offset values for each of the 35 active states. A deliberately different page word confirmed that the byte address comes from the pointer.
+
+The instruction immediately before the entry is RETS. The image contains no aligned absolute operand for this entry and no in-range relative branch encoding targeting it. In the first `0x80000` bytes, all aligned operands with the low 14 bits of the accumulator address occur in the two initializations and the addition. The little-endian word followed by its complement occurs nowhere in the file for either the single-page sum or the sum of the 35 contiguous pages as stored (`0x1AF9`). Scheduling of the dispatch and any comparison using this incremental accumulator remain unverified. [Emulator results](data/preproduction-sum.json)
+
+A search for reads of `0xBC2C` resolved 3418 short address sequences, including 92 computed addresses. In 1280 emulator checks on five indexed loads the highest byte read was `0xBBB5`. Four controls changed `0xBC2A` and `0xBC2C` independently. Only `0xBC2A` affected the comparison at `0xC4E6D2`. [Read evidence](data/preproduction-sum-reads.json)
+
+The page form of the dispatch entry is offset `0x1C6E` on page `0x30A`. Its two aligned matches belong to `JMPS 0xC51C6E` at `0xC02174` and `BCLR` at `0xC3576E`. The three aligned matches of the DPP alias `0x5C6E` also decode as `BCLR`. The full image contains no packed linear pointer to `0xC29C6E` or adjacent segment/offset or page/offset pair in the representations listed in the evidence. Construction from separate instructions or RAM remains open.
+
+The RAM initializer traverses 831 records from `0xC54D70`. In Ghidra, three stock records cleared the ranges containing the accumulator, the two pointer words and the state byte. The record at `0xC57A48` clears `0xBB98` through `0xBFFE` inclusive. The adjacent copy record writes only `0xBB96` and `0xBB97` from ROM. All eight guard bytes around the four ranges survived. Each trial began at the record dispatcher and entered the selected native callback at the indirect call boundary.
+
+The ROM checksum compared by I414DA01 comes from a separate routine. In I414DB02, I414DC03, I444CB02 and I444CC03, the comparison reads a word/complement field at `0xC8A28A`. The caller has three consecutive guarded calls with matching selectors and distinct targets. That sequence has one aligned match in each image. Following its third call in I414DA01 leads from `0xC51CA8` to `0xC4E6AE`. The code at `0xC4E6CA` loads the ROM word `0xC8BD58` through the working DPP2 page `0x322` and compares it with RAM `0xBC2A`. The stock reference is `0x862B`. Its inverse `0x79D4` occurs eight bytes later. The comparison reads only the first word.
+
+The call at `0xC16DC0` invokes `0xC49D44` and stores its result in `0xBC2A`. Nine loops add unsigned bytes from `0xC00000` through `0xC0EFFF` and from `0xC10000` through `0xC8BFFF`, inclusive. The stock file gives `0x2AF9`, which differs from its stored reference. Ghidra executed all 569344 byte iterations, the return and store, and both outcomes of the equality branch. The accumulator agreed with an independent sum after each of the nine loops. The adjacent incremental accumulator `0xBC2C` retained its distinct sentinel during the store. [Results for five stock images](data/preproduction-sum-fields.json)
+
+Of the 119 images with an identified production routine, only I464AC03 also stores `0x862B`. Its own computed sum is `0x67C4`. None of the 119 computes `0x862B`. The reason for the shared stored value remains unknown.
+
+```sh
+python3 tools/check_checksum_corpus.py /path/to/stock --lookup-word 862b
+python3 tools/check_preproduction_sum.py /path/to/I414DA01.bin
+python3 tools/check_preproduction_sum.py /path/to/I414DA01.bin --ghidra PATH/TO/support/analyzeHeadless
+uv run python tools/check_preproduction_sum_fields.py /path/to/stock --ghidra PATH/TO/support/analyzeHeadless
+```
+
 ## Resume from this boundary
 
 The next decisive step is the exact ECU/adapter bench evidence, starting with identity,
@@ -109,7 +215,5 @@ permission from the existence of this plan.
 
 If the user resumes offline investigation first, remaining targets are data-dependent
 field processing at `0xC13FFC`/`0xC13794`, later startup/selector writers, full diagnostic
-admission, and an exact adapter queue/freshness contract. The current decoder survey has
-an unresolved boundary at `0xC13FFE`; do not treat omitted semantics as a no-op. None of
-these gaps prevents maintenance of the K-line product. Do not broaden ECU support or
-promise solder-free CAN reading/writing until the corresponding hardware gates pass.
+admission, and an exact adapter queue/freshness contract. None of these gaps prevents
+maintenance of the K-line product. Do not broaden ECU support or promise solder-free CAN reading/writing until the corresponding hardware gates pass.

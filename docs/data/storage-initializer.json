@@ -1,0 +1,145 @@
+{
+  "scope": "Both initializer tables from 0xC0221A to the return at 0xC02372, with DPP register mirroring and two first-table controls. Separate RAM fixture executes four connected application restore calls from 0xC03266 to 0xC0327E with stock or empty emulated storage and held-ready reads. Continued startup with watchdog service omitted, SFR bits backed by private RAM. 35 verified ROM-sum loops fold their leading bytes, then execute the final iteration. Empty-storage runs stop at the first field write. Stock runs hold status bit 11 low/high until the common-status wait repeats, with no completion interrupts. Two controls set callback pointers from an isolated registration replay at the status decision. Then supply conditional event delivery and private media effects, preserve the foreground call context, and let the application set common status. Separate caller-prefix fixture. No ECU I/O.",
+  "image_sha256": "166bbdd475930e5fc2f15035435505fc999e07d8a2d915595246f45fe0bff59b",
+  "script_sha256": "e4d1f84ba7ea5c2e8649a74468e9ece41b46779b77d7066ea4ce4075f66a38ca",
+  "parent_script_sha256": "fdf1b06db111a836b811dbe23699e987862062915d69c632522f30c54ab449a0",
+  "recovery_script_sha256": "27579cf57cf0c9bc729877aabeff8f53d742426200cc791ff3abfef3dc10c5b5",
+  "sequence_script_sha256": "2eb2042f48f8872af1bfd3751141c3de57f91d8e330f9782cce1120fd33f8f22",
+  "groups_script_sha256": "a697bfd5c482f6e5bf44fedb3d90f18b0a3c45fe8f5a0a3bff824bfbced443c8",
+  "shim_sha256": "a763cb74185ed2e3787f90eb118c1bcd87eb31350e16bba100474a6ebe737f81",
+  "located_decoder_sla_sha256": "5315e7cdb409c02eeb8128bb707baf0dd7bed6d314e60dd9a9fafbccc73cf366",
+  "stock": {
+    "skipped": 102,
+    "direct_copies": 131,
+    "byte_stores": 1809,
+    "field_written": false
+  },
+  "fill": {
+    "tag5": 25,
+    "tag6": 4,
+    "tag7": 1,
+    "byte_stores": 12953,
+    "field_written": false
+  },
+  "restore": {
+    "entry_field": 165,
+    "stock_after_calls": [
+      165,
+      0,
+      0,
+      0
+    ],
+    "empty_after_calls": [
+      165,
+      165,
+      165,
+      165
+    ]
+  },
+  "post_restore": {
+    "entry_pc": "0xC0327E",
+    "guard_marker": "0xE02409",
+    "guard_bit": "0xFD72.0",
+    "store_pc": "0xC03F40",
+    "store_address": "0xE023E3",
+    "store_value": 0,
+    "guard_controls": 4,
+    "stock_marker": 85,
+    "stock_bit": 0,
+    "stock_field_reads": 0,
+    "stock_field_writes": 0,
+    "status_test": "0xC45154",
+    "status": "0xFFFF0A.11",
+    "stock_stop": "0xC45D70",
+    "empty_marker": 0,
+    "empty_bit": 0,
+    "empty_field_reads": 0,
+    "empty_field_writes": 1,
+    "empty_stop": "0xC03F44",
+    "empty_sfr_branch_controls": [
+      "0xC038D2",
+      "0xC038D6"
+    ],
+    "same_byte_copy_control": {
+      "reads": 1,
+      "writes": 1
+    }
+  },
+  "status_wait": {
+    "cases": [
+      {
+        "bit": 0,
+        "callbacks": false,
+        "status_reads": 66,
+        "success_calls": 0,
+        "error_calls": 0
+      },
+      {
+        "bit": 1,
+        "callbacks": false,
+        "status_reads": 129,
+        "success_calls": 0,
+        "error_calls": 0
+      },
+      {
+        "bit": 0,
+        "callbacks": true,
+        "status_reads": 66,
+        "success_calls": 66,
+        "error_calls": 0
+      },
+      {
+        "bit": 1,
+        "callbacks": true,
+        "status_reads": 129,
+        "success_calls": 0,
+        "error_calls": 129
+      }
+    ],
+    "status_address": "0xC4E2",
+    "common_status": 1,
+    "branch_pc": "0xC45D7A",
+    "backedge": "0xC45D70",
+    "iterations_observed": 3,
+    "field_reads": 0,
+    "field_writes": 0
+  },
+  "completion": {
+    "vector": "0xC021B0",
+    "wrapper": "0xC4559A",
+    "worker": "0xC4554A",
+    "event_bit": "0xFFFF04.15",
+    "software_delivery": true,
+    "active_slot": 7,
+    "registered_bit_clear": {
+      "events": 3,
+      "store_pc": "0xC44A4E",
+      "status": 0
+    },
+    "registered_bit_set": {
+      "events": 2,
+      "store_pc": "0xC44A9A",
+      "status": 2
+    },
+    "unset_callbacks": {
+      "events": 2,
+      "common_stores": 0,
+      "status": 1
+    },
+    "foreground_return": "0xC03DC4",
+    "field_reads": 0,
+    "field_writes": 0
+  },
+  "caller_control": {
+    "return_site": "0xC02456",
+    "status_address": "0x2001C4",
+    "condition_bit": 8,
+    "load_pc": "0xC0C222",
+    "field_reads": 0,
+    "field_writes": 0
+  },
+  "controls": {
+    "copy_to_neighbor_field_written": false,
+    "copy_to_field_written": true
+  }
+}

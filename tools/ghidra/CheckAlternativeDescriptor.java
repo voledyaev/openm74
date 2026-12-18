@@ -8,10 +8,21 @@ import ghidra.program.model.listing.Instruction;
 public class CheckAlternativeDescriptor extends CheckResetPreparation {
  void connected(Run r,int fill,boolean corrupt) throws Exception {
   r.word(0xfd1e,16);r.pc(0xc03218);int metadata=fill*528&65535;if(corrupt)metadata^=1;
+  r.put(0xe023e3, new byte[]{(byte)0xa5});
+  int observedScatter=-1, directWrites=0;
   int reads=0,defaults=0;long end=r.steps+400000;boolean boundary=false;
   while(r.steps<end) {
    long at=r.pc();Instruction ins=getInstructionAt(toAddr(at));require(ins!=null,"connected decode");
-   if(at==0xc1356a)require(r.reg("r4")== (corrupt?6:1),"first actual nested result");
+   if(at==0xc1356a) {
+    require(r.reg("r4")== (corrupt?6:1),"first actual nested result");
+    observedScatter = r.mem(0xe023e3,1)[0] & 255;
+    require(observedScatter == fill, "field at descriptor return");
+   }
+   if(at==0xc084b2) {
+    require(observedScatter == 255 && (r.mem(0xe023e3,1)[0] & 255) == 255, "before defaults");
+    directWrites++;
+   }
+   if(at==0xc084b6) require(r.mem(0xe023e3,1)[0] == 0, "field after defaults");
    if(at==0xc13576)require(r.reg("r4")==0,"second actual nested result");
    if(at==0xc0321e)require(r.reg("r4")==6,"connected caller result");
    if(ins.getFlowType().isCall()) {
@@ -30,6 +41,7 @@ public class CheckAlternativeDescriptor extends CheckResetPreparation {
    }
    require(r.step(),"connected early return");
   }
+  require(directWrites == defaults && r.mem(0xe023e3,1)[0] == 0, "field at next descriptor");
   require(boundary&&reads==68&&defaults==(fill==255?1:0),"connected restore sequence");
   require((r.dword(0xfd1e)&16)!=0&&!r.cpu.getTrackedMemoryWriteSet().intersects(toAddr(0xfd1e),toAddr(0xfd1f)),"connected selector write");
  }
@@ -77,7 +89,7 @@ public class CheckAlternativeDescriptor extends CheckResetPreparation {
    require((r.dword(0xfd1e)&16)!=0&&!r.cpu.getTrackedMemoryWriteSet().intersects(toAddr(0xfd1e),toAddr(0xfd1f)),"selector write");cases++;
   }
   for(int fill:new int[]{0,255})for(boolean corrupt:new boolean[]{false,true})try(Run r=fixture(0)) {connected(r,fill,corrupt);cases++;}
-  println("DESCRIPTOR_RESULT={\"cases\":"+cases+",\"data_bytes\":528,\"metadata_bytes\":2,\"field_bytes\":514,\"field_records\":58,\"connected_startup_cases\":4}");
+  println("DESCRIPTOR_RESULT={\"cases\":"+cases+",\"data_bytes\":528,\"metadata_bytes\":2,\"field_bytes\":514,\"field_records\":58,\"connected_startup_cases\":4,\"field_direct_clear_cases\":2}");
   println("PASS alternative descriptor; generated serial reads and actual numeric helpers");
  }
 }

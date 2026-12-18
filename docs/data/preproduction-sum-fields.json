@@ -1,0 +1,247 @@
+{
+  "scope": "Five exact stock images. Static field and pointer searches; four original RAM initializer records, full ROM sum and equality branch in emulation. No scheduling, hardware or exhaustive indirect control-flow model.",
+  "images": [
+    {
+      "software": "I414DA01",
+      "sha256": "dcbe56fe371c777fb6523274244d5a3bb5badddaf471cde6fab28d13dbfe90ce",
+      "caller": {
+        "start": 12917882,
+        "targets": [
+          12893202,
+          12895668,
+          12904110
+        ],
+        "call": 12917928
+      },
+      "aligned_calibration_pairs": 20,
+      "comparisons": [],
+      "bytes_at_production_field": "00000000"
+    },
+    {
+      "software": "I414DB02",
+      "sha256": "5ade0ca25a6ddaacd127611bbb817c9183d082ecb68c512c3c67382b6dfb8e81",
+      "caller": {
+        "start": 12597824,
+        "targets": [
+          12611904,
+          12598798,
+          12597916
+        ],
+        "call": 12597870
+      },
+      "aligned_calibration_pairs": 15,
+      "comparisons": [
+        {
+          "code": 12597936,
+          "ram": 14684922,
+          "calibration": 13148810
+        }
+      ],
+      "bytes_at_production_field": "23a5dc5a"
+    },
+    {
+      "software": "I414DC03",
+      "sha256": "c72729e205489e8429f1aa9632e976c615846b5afdba14872ec86b08c724aeb6",
+      "caller": {
+        "start": 12598118,
+        "targets": [
+          12611918,
+          12599092,
+          12598210
+        ],
+        "call": 12598164
+      },
+      "aligned_calibration_pairs": 15,
+      "comparisons": [
+        {
+          "code": 12598230,
+          "ram": 14684932,
+          "calibration": 13148810
+        }
+      ],
+      "bytes_at_production_field": "2103defc"
+    },
+    {
+      "software": "I444CB02",
+      "sha256": "4166772e7018b36177c426283cd99a3f39720dafa7883c0bee3c85522c542ffe",
+      "caller": {
+        "start": 12597824,
+        "targets": [
+          12611904,
+          12598798,
+          12597916
+        ],
+        "call": 12597870
+      },
+      "aligned_calibration_pairs": 14,
+      "comparisons": [
+        {
+          "code": 12597936,
+          "ram": 14684922,
+          "calibration": 13148810
+        }
+      ],
+      "bytes_at_production_field": "c1dc3e23"
+    },
+    {
+      "software": "I444CC03",
+      "sha256": "cdcc43ea9002cecca45191126cf4472cfb26f767052627310e41a74f0f666a4c",
+      "caller": {
+        "start": 12598118,
+        "targets": [
+          12611918,
+          12599092,
+          12598210
+        ],
+        "call": 12598164
+      },
+      "aligned_calibration_pairs": 13,
+      "comparisons": [
+        {
+          "code": 12598230,
+          "ram": 14684932,
+          "calibration": 13148810
+        }
+      ],
+      "bytes_at_production_field": "be3941c6"
+    }
+  ],
+  "initializer": {
+    "start": 12930416,
+    "terminator": 12942050,
+    "records": 831,
+    "targets": {
+      "0xbb96": {
+        "record": 12941882,
+        "tag": 1281,
+        "start": 48022,
+        "end_exclusive": 48024,
+        "source": 12643806
+      },
+      "0xbc2c": {
+        "record": 12941896,
+        "tag": 1282,
+        "start": 48024,
+        "end_exclusive": 49151,
+        "source": 0
+      },
+      "0xc234": {
+        "record": 12941476,
+        "tag": 1026,
+        "start": 49716,
+        "end_exclusive": 49772,
+        "source": 0
+      },
+      "0xc236": {
+        "record": 12941476,
+        "tag": 1026,
+        "start": 49716,
+        "end_exclusive": 49772,
+        "source": 0
+      },
+      "0xe00c04": {
+        "record": 12942022,
+        "tag": 1282,
+        "start": 14683106,
+        "end_exclusive": 14683636,
+        "source": 0
+      }
+    }
+  },
+  "entry_pointers": {
+    "entry": 12754030,
+    "page": 778,
+    "offset": 7278,
+    "aligned_operands": {
+      "0x1c6e": [
+        12591478,
+        12801902
+      ],
+      "0x5c6e": [
+        12720478,
+        12828944,
+        12829128
+      ],
+      "0x9c6e": [],
+      "0xdc6e": []
+    },
+    "whole_image_packed_matches": {
+      "linear24_le": 0,
+      "linear32_le": 0,
+      "segment8_offset16": 0,
+      "segment16_offset16": 0,
+      "offset_0x1c6e_page": 0,
+      "page_offset_0x1c6e": 0,
+      "offset_0x5c6e_page": 0,
+      "page_offset_0x5c6e": 0,
+      "offset_0x9c6e_page": 0,
+      "page_offset_0x9c6e": 0,
+      "offset_0xdc6e_page": 0,
+      "page_offset_0xdc6e": 0
+    }
+  },
+  "segment_sum": {
+    "routine": 12885316,
+    "store": 12676552,
+    "compared_word": 48170,
+    "comparison": 12904146,
+    "field": 13155672,
+    "stored": 34347,
+    "computed": 11001,
+    "inverse_at_distance_8": 31188,
+    "intervals": [
+      {
+        "start": 12582912,
+        "end_exclusive": 12644352,
+        "sum": 25492
+      },
+      {
+        "start": 12648448,
+        "end_exclusive": 12713984,
+        "sum": 40912
+      },
+      {
+        "start": 12713984,
+        "end_exclusive": 12779520,
+        "sum": 43273
+      },
+      {
+        "start": 12779520,
+        "end_exclusive": 12845056,
+        "sum": 18491
+      },
+      {
+        "start": 12845056,
+        "end_exclusive": 12910592,
+        "sum": 3775
+      },
+      {
+        "start": 12910592,
+        "end_exclusive": 12976128,
+        "sum": 59649
+      },
+      {
+        "start": 12976128,
+        "end_exclusive": 13041664,
+        "sum": 1608
+      },
+      {
+        "start": 13041664,
+        "end_exclusive": 13107200,
+        "sum": 0
+      },
+      {
+        "start": 13107200,
+        "end_exclusive": 13156352,
+        "sum": 14409
+      }
+    ]
+  },
+  "reachable_accumulators": 65536,
+  "result": "PREPRODUCTION_FIELDS_PASS clears=3 adjacent_copy=1 guards=8 entry_aliases=5 native_sum_bytes=569344 comparisons=2",
+  "ghidra": "12.1.4",
+  "script_sha256": "cef8b459529ba397d3eb7cf381831937dc1b7e93bb7fd1981725806aafc46536",
+  "parent_script_sha256": "fdf1b06db111a836b811dbe23699e987862062915d69c632522f30c54ab449a0",
+  "shim_sha256": "a763cb74185ed2e3787f90eb118c1bcd87eb31350e16bba100474a6ebe737f81",
+  "located_decoder_sla_sha256": "5315e7cdb409c02eeb8128bb707baf0dd7bed6d314e60dd9a9fafbccc73cf366"
+}

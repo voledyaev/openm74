@@ -57,9 +57,11 @@ def main(argv=None):
         for descriptor, scenarios in rows:
             for fill, valid, dropped, defaults, result, reads, writes in scenarios:
                 expected.append(dict(descriptor=descriptor, fill=fill, valid_copy=valid,
+                                     field_at_return=(165 if descriptor == 0x55D4 or fill == 255
+                                                      else (81 + valid if valid >= 0 else 0)),
                                      write_effects_dropped=dropped, defaults=defaults,
                                      result=result, reads=reads, writes=writes, delays=writes))
-        if evidence != dict(cases=11, outcomes=expected):
+        if evidence != dict(cases=11, remaining_reads_per_tail=45, outcomes=expected):
             raise ValueError("unexpected scenario results")
         modules = list((command.parent.parent / "Ghidra").rglob("c166.sla"))
         decoder_hash = (hashlib.sha256(modules[0].read_bytes()).hexdigest()
@@ -71,7 +73,7 @@ def main(argv=None):
                         shim_sha256=hashlib.sha256(
                             SCRIPT.with_name("EmulateCanLoader.java").read_bytes()).hexdigest(),
                         scope="Synthetic serial-memory array with replaced read/write/delay calls; "
-                              "actual read-mode descriptor, arithmetic and default code. "
+                              "Actual defaults and data reads to 0xC0327E. "
                               "No device I/O, flash physics, timing, reset or full startup.")
         if args.report:
             args.report.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")

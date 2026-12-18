@@ -46,7 +46,8 @@ def main(argv=None):
             raise ValueError("Ghidra survey failed\n" + "\n".join(errors[:6] + lines[-8:]))
         evidence = json.loads(results[0])
         if evidence != dict(cases=12, data_bytes=528, metadata_bytes=2,
-                            field_bytes=514, field_records=58, connected_startup_cases=4):
+                            field_bytes=514, field_records=58, connected_startup_cases=4,
+                            field_direct_clear_cases=2):
             raise ValueError("unexpected scenario counts")
         modules = list((command.parent.parent / "Ghidra").rglob("c166.sla"))
         decoder_hash = (hashlib.sha256(modules[0].read_bytes()).hexdigest()
