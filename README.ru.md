@@ -1,6 +1,8 @@
-# openm74
+# OpenM74
 
-*[English version — README.md](README.md)*
+[![Tests](https://github.com/voledyaev/openm74/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/voledyaev/openm74/actions/workflows/tests.yml?query=branch%3Amain)
+
+[Скачать релиз](https://github.com/voledyaev/openm74/releases/latest) · [Подключение на столе](docs/HARDWARE.ru.md) · [English](README.md)
 
 Чтение и запись внутренней флеш-памяти ЭБУ **Итэлма M74 CAN** (Infineon XC2765X) по
 K-line, на столе. Кроссплатформенно, без вендорских DLL и ключей, лицензия MIT.
@@ -25,7 +27,7 @@ K-line, на столе. Кроссплатформенно, без вендор
 ### Работа с файлами
 
 **Проверка без адаптера.** Из корня проекта запустите `uv run openm74-gui --offline`.
-После `--offline` можно указать папку с карточками записи. В этом режиме программа
+После `--offline` можно указать папку с карточками чтения и записи. В этом режиме программа
 не ищет порты и не устанавливает связь с ЭБУ. Выберите образ для проверки,
 сравните два файла или откройте **«История…» → «Сверить файлы»**. Программа
 сопоставит хеши образа и исходной резервной копии с карточкой. Для обычной

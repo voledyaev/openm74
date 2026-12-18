@@ -1,9 +1,11 @@
-# openm74
+# OpenM74
+
+[![Tests](https://github.com/voledyaev/openm74/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/voledyaev/openm74/actions/workflows/tests.yml?query=branch%3Amain)
+
+[Download the latest release](https://github.com/voledyaev/openm74/releases/latest) · [Bench wiring](docs/HARDWARE.md) · [Русский](README.ru.md)
 
 Read and write the internal flash of an **Itelma M74 CAN** engine ECU (Infineon XC2765X)
 over K-line, on the bench. Cross-platform, no vendor DLLs, no dongle, MIT licensed.
-
-*[Русская версия — README.ru.md](README.ru.md)*
 
 ![The main window on Windows](docs/img/screenshot-main-en.png)
 
@@ -24,7 +26,7 @@ Read or Write, then start with the action button; the log opens in a separate wi
 ### Working with files
 
 **File review without an adapter.** Start `uv run openm74-gui --offline` from the
-repository. Optionally add a folder containing write records after `--offline`.
+repository. Optionally add a folder containing read or write records after `--offline`.
 This mode skips port discovery and disables ECU communication. Inspect an image,
 compare two files, or use **Job history… → Check files** to verify the intended
 image and original backup against the recorded hashes. Normal operation requires
