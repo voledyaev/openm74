@@ -576,6 +576,17 @@ def deliver_verdict(app, events, code):
     app.drain()
 
 
+def wait_comparison(dialog):
+    # On Windows the worker must close its handle before a test removes the file.
+    deadline = time.monotonic() + 5
+    while dialog.pending is not None:
+        if time.monotonic() >= deadline:
+            raise TimeoutError("file comparison did not finish")
+        dialog.update()
+        time.sleep(0.01)
+    gc.collect()  # Replaced Tk dialogs must be finalized on their event-loop thread.
+
+
 def check_file_comparison(app, source, lang):
     # Finalize discarded Tk test windows on the event-loop thread before starting a worker.
     gc.collect()
@@ -584,14 +595,7 @@ def check_file_comparison(app, source, lang):
         app.compare_btn.invoke()
     dialog = app._comparison
 
-    def wait():
-        deadline = time.monotonic() + 5
-        while dialog.pending is not None and time.monotonic() < deadline:
-            dialog.update()
-            time.sleep(0.01)
-        gc.collect()  # Replaced Tk dialogs must be finalized on their event-loop thread.
-
-    wait()
+    wait_comparison(dialog)
     with open(source, "rb") as stream:
         data = stream.read()
     digest = hashlib.sha256(data).hexdigest().upper()
@@ -605,7 +609,7 @@ def check_file_comparison(app, source, lang):
                 stream.write(contents)
             with patch.object(G.filedialog, "askopenfilename", return_value=twin):
                 dialog.pick(1)
-            wait()
+            wait_comparison(dialog)
 
         compare(bytes([data[0] ^ 1]) + data[1:])
         check("%s: same basename and size with one changed byte report different" % lang,
@@ -822,14 +826,14 @@ def check_file_comparison(app, source, lang):
             app.path.set(twin)
             app.compare_btn.invoke()
             dialog = app._comparison
-            wait()
+            wait_comparison(dialog)
             check("%s: new workspace source is compared against the existing second path" % lang,
                   [p.get() for p in dialog.paths] == [twin, twin]
                   and dialog.status.get() == G.t("ui.hash_same_file"))
             app.path.set(source)
             app.compare_btn.invoke()
             dialog = app._comparison
-            wait()
+            wait_comparison(dialog)
         check("%s: matching pair leaves no previous excerpt or offset action" % lang,
               not dialog.excerpt.cget("text") and not dialog.excerpt.winfo_manager()
               and not dialog.offset_btn.winfo_manager() and dialog.selected_offset is None)
@@ -860,7 +864,7 @@ def check_file_comparison(app, source, lang):
                   and all(not value.get() for value in dialog.hashes + dialog.checksums))
         with patch.object(G.filedialog, "askopenfilename") as pick:
             dialog.recheck.invoke()
-            wait()
+            wait_comparison(dialog)
             check("%s: recheck uses the same paths without reopening a picker" % lang,
                   not pick.called and dialog.status.get() == G.t("ui.hash_match"))
         with open(twin, "wb") as stream:
@@ -873,7 +877,7 @@ def check_file_comparison(app, source, lang):
               dialog.status.get() == G.t("ui.hash_stale")
               and all(dialog.buttons[i].instate(["disabled"]) for i in (1, 3)))
         dialog.recheck.invoke()
-        wait()
+        wait_comparison(dialog)
         check("%s: recheck finds the new difference without changing paths" % lang,
               dialog.status.get() == G.t("ui.hash_differ", 1, 0))
         changed[-1] = data[-1] ^ 1
@@ -901,7 +905,7 @@ def check_file_comparison(app, source, lang):
                   put.call_args.args == (digest,))
         os.unlink(twin)
         dialog.refresh()
-        wait()
+        wait_comparison(dialog)
         check("%s: missing comparison file clears its hash and previous match" % lang,
               not dialog.hashes[1].get() and not dialog.checksums[1].get()
               and dialog.checksums[0].get() and G.t("ui.hash_file", 2) in dialog.status.get())
@@ -931,13 +935,13 @@ def check_file_comparison(app, source, lang):
                     raise
             with patch.object(G.filedialog, "askopenfilename", return_value=alias):
                 dialog.pick(1)
-            wait()
+            wait_comparison(dialog)
             check("%s: %s is identified as the same file" % (lang, name),
                   dialog.status.get() == G.t("ui.hash_same_file"))
         long_path = os.path.join(directory, "long-folder-" * 15, "missing-image.bin")
         with patch.object(G.filedialog, "askopenfilename", return_value=long_path):
             dialog.pick(1)
-        wait()
+        wait_comparison(dialog)
         check("%s: long missing path stays selectable and error identifies its row" % lang,
               dialog.path_entries[1].get() == long_path
               and dialog.path_entries[1].instate(["readonly"])
@@ -945,7 +949,7 @@ def check_file_comparison(app, source, lang):
               and long_path not in dialog.status.get())
         dialog.paths[0].set("")
         dialog.refresh()
-        wait()
+        wait_comparison(dialog)
         check("%s: missing file with no successful row still waits for recovery" % lang,
               G.t("ui.hash_retry_changed") in dialog.status.get()
               and dialog.watch_id is not None and not any(value.get() for value in dialog.hashes))
@@ -1005,6 +1009,9 @@ def check_saved_files(app, folder, lang):
           app.saved_name.get() == part and app.saved_btn.cget("text") == G.t("ui.folder_partial"))
     app.compare_btn.invoke()
     existing = app._comparison
+    wait_comparison(existing)
+    check("%s: partial capture was read before testing removal" % lang,
+          existing.hashes[0].get() == hashlib.sha256(b"part").hexdigest().upper())
     os.unlink(part)
     with patch.object(G.messagebox, "showerror") as error:
         app.compare_btn.invoke()
