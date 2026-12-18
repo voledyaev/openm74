@@ -12,8 +12,9 @@ included all differ between software versions, and reading them out of the
 machine code of the image under the knife is the only thing that is correct for
 every version rather than for the ones someone wrote down.
 
-MEASURED against 120 factory images (a public set of serial M74 images): the routine
-is found in 119 of them (absent only in the pre-production I414DA01), and the
+MEASURED against 120 factory images (a public set of serial M74 images): the production
+routine is identified in 119 of them. Preproduction I414DA01 has a separate verifier
+that compares RAM 0xBC2A with ROM 0xC8BD58 (tools/check_preproduction_sum_fields.py). The
 computed value equals AvtoVAZ's own published checksum in 105 of the 109 that
 the table lists.  Two misses are single-digit typos in the table (I444GS10,
 I484DK05), where the image's own field matches this computation; the other two
@@ -63,6 +64,7 @@ been observed once, on the bench car (I444GI04, monitor enabled), from an image
 written with a stale field, about three minutes after start.
 """
 
+import hashlib
 import re
 import struct
 
@@ -87,6 +89,10 @@ class Params:
     def __init__(self, routine, field):
         self.routine = routine
         self.field = field
+
+    @property
+    def covered_end(self):
+        return max((page - 0x300) * PAGE + limit + 1 for page, limit in self.routine)
 
 
 def _dpp_layout(d):
@@ -142,10 +148,15 @@ def find_params(data):
     if field is None:
         return None
     r = [(page, limit) for _, page, limit in routine]
-    lo = min((page - 0x300) * PAGE for page, _ in r)
-    hi = max((page - 0x300) * PAGE + limit for page, limit in r)
-    if not lo <= field <= hi - 3:
+    if any(limit >= PAGE for _, limit in r):
         return None
+    # Short page loops leave holes. All four bytes must contribute to the sum
+    # before calc() can replace them with the constant word-plus-inverse total.
+    limits = dict(r)
+    for address in range(field, field + 4):
+        page, offset = divmod(address, PAGE)
+        if offset > limits.get(0x300 + page, -1):
+            return None
     return Params(r, field)
 
 
@@ -256,13 +267,23 @@ def status(data):
         return None, None, "image shorter than the code region", None
     p = find_params(data)
     if p is None:
-        return None, None, "no M74 checksum routine in this image's code", None
+        return None, None, "production M74 checksum routine not identified in this image", None
     # A truncated read -- a one-shot that stalled at 530 KB -- still has the code and so
     # the routine, but not all the bytes it sums.  Its verdict would be a false MISMATCH
     # at best and an IndexError at worst, raised where a short read must be reported.
-    end = max((page - 0x300) * PAGE + limit + 1 for page, limit in p.routine)
-    if len(data) < max(end, p.field + 4):
+    if len(data) < max(p.covered_end, p.field + 4):
         return None, None, "image shorter than the range its checksum covers", None
     cur, exp = stored(data, p), expected(data, p)
     return (cur == exp, p.field, "stored %s, computed %s" % (cur.hex(), exp.hex()),
             p0601_monitor(data))
+
+
+def preproduction_stock_sum(data):
+    """The separate I414DA01 BC2A comparison, verified only for this factory file."""
+    if (len(data) != 0xD0000 or hashlib.sha256(data).hexdigest() !=
+            "dcbe56fe371c777fb6523274244d5a3bb5badddaf471cde6fab28d13dbfe90ce"):
+        return None
+    view = memoryview(data)
+    stored_word = struct.unpack_from("<H", view, 0x8BD58)[0]
+    computed = (sum(view[:0xF000]) + sum(view[0x10000:0x8C000])) & 0xFFFF
+    return stored_word, computed

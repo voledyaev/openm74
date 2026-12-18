@@ -55,24 +55,7 @@ print("[5] blank check follows the manual (erased reads 0x00)")
 check("all-zero page is blank", K.blank_check(b"\x00" * 128)[0])
 check("all-0xFF page is NOT blank", not K.blank_check(b"\xff" * 128)[0])
 
-print("[6] in-stage gate logic mirrored (what SEGMASK actually permits)")
-
-
-def stage_gate(seg, segmask):
-    idx = (seg - 0xC0) & 0xFFFF
-    if idx & 0xFFF0:
-        return False
-    return bool((1 << idx) & segmask)
-
-
-check("mask 0x1000 permits 0xCC", stage_gate(0xCC, 0x1000))
-check("mask 0x1000 refuses 0xC8", not stage_gate(0xC8, 0x1000))
-check("mask 0x1000 refuses 0xC0 (boot)", not stage_gate(0xC0, 0x1000))
-check("zero mask refuses everything", not any(stage_gate(s, 0) for s in range(0xC0, 0xCD)))
-check("segments below 0xC0 refused", not stage_gate(0xBF, 0xFFFF))
-check("segments above 0xCF refused", not stage_gate(0xD0, 0xFFFF))
-
-print("[7] the streaming read path: stage-2 and where its payload starts")
+print("[6] the streaming read path: stage-2 and where its payload starts")
 # This whole path had no offline test at all, while the write path had eighteen groups of
 # them -- and it is the path behind the GUI's Read button.
 

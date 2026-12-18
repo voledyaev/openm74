@@ -71,6 +71,28 @@ check("status() of a short buffer: ok is None", ok is None and p0601 is None)
 check("no monitor dispatcher: P0601 state is None, not a guess",
       C.p0601_monitor(bytes(0x90000)) is None)
 
+# Run discovery on synthetic machine-code signatures. The field crosses from
+# page 0x320 into 0x321. The last byte of 0x320 must actually be summed.
+def checksum_fixture(page_limit):
+    image = bytearray(0x90000)
+    image[0:4] = b"\xe6\x00\x20\x03"  # DPP0 = page 0x320
+    image[4:16] = bytes.fromhex("da c0 00 01 d7 40 80 03 f6 f4 12 34")
+    image[16:28] = bytes.fromhex("d7 40 80 03 f2 f4 12 34 42 f4 fe 3f")
+    for n, page in enumerate(range(0x31a, 0x322)):
+        limit = page_limit if page == 0x320 else C.PAGE - 1
+        off = 0x100 + n * 8
+        image[off:off + 8] = (bytes([0xe6, 0xfd, page & 0xff, 3, 0x46, 0xfc])
+                              + limit.to_bytes(2, "little"))
+    return image
+
+
+check("field across two complete pages is checked",
+      C.status(checksum_fixture(C.PAGE - 1))[0] is not None)
+check("field crossing a hole is not checked",
+      C.status(checksum_fixture(C.PAGE - 2))[0] is None)
+check("overlapping page loops are not checked",
+      C.status(checksum_fixture(C.PAGE))[0] is None)
+
 print("[5] a truncated image is not-checked, not a crash or a false MISMATCH")
 # A one-shot read that stalls at ~530 KB still holds the code, so the routine is found;
 # the bytes it sums and the field are not all there.  Pinned through a stubbed finder,
@@ -189,6 +211,103 @@ else:
               ecu_word in said[1] and "x" not in said[1].split(":")[0])
         check("%s: the four mismatch texts differ" % lang, len(set(said[1:])) == 4)
     i18n.set_lang("en")
+
+    import tempfile
+    from pathlib import Path
+
+    from openm74.gui import file_checksum_preview
+    from openm74.klinebsl import FLASH_SIZE
+
+    with tempfile.TemporaryDirectory() as folder:
+        file = Path(folder) / "selected.bin"
+        check("missing file cannot report a checksum", file_checksum_preview(file)
+              == "ui.file_checksum_read_error")
+        file.write_bytes(b"short")
+        check("short file cannot report a checksum", file_checksum_preview(file)
+              == "ui.file_checksum_read_error")
+        fixture = checksum_fixture(C.PAGE - 1)
+        fixture.extend(bytes(FLASH_SIZE - len(fixture)))
+        params = C.find_params(fixture)
+        fixture[params.field:params.field + 4] = C.expected(fixture, params)
+        file.write_bytes(fixture)
+        check("GUI checks a matching full image", file_checksum_preview(file)
+              == "ui.file_checksum_match")
+        fixture[params.field] ^= 1
+        file.write_bytes(fixture)
+        check("GUI reports mismatch and preserves selected bytes", file_checksum_preview(file)
+              == "ui.file_checksum_mismatch" and file.read_bytes() == fixture)
+
+print("[10] exact factory I414DA01 checksum report")
+import os
+from pathlib import Path
+
+corpus = os.environ.get("OPENM74_CORPUS")
+if not corpus:
+    print("  SKIP exact factory fixture: set OPENM74_CORPUS to the factory directory")
+else:
+    factory = Path(corpus) / "I414DA01.bin"
+    original = factory.read_bytes()
+    check("stock reference and covered bytes have distinct sums",
+          C.preproduction_stock_sum(original) == (0x862B, 0x2AF9))
+    changed = bytearray(original)
+    changed[0xF001] ^= 1  # even an excluded-sector mutation loses the full-file identity
+    check("same layout and unchanged sum do not identify an altered file",
+          C.preproduction_stock_sum(changed) is None)
+    output, events = io.StringIO(), io.StringIO()
+    with K.Session(log=output, events=events).activate():
+        K.rom_checksum_report(original, "renamed.bin")
+    stock_event = json.loads(events.getvalue())
+    check("CLI reports a factory discrepancy with machine-readable words",
+          "factory reference" in output.getvalue() and stock_event.get("scheme") == "i414da01-stock"
+          and (stock_event["field"], stock_event["stored"], stock_event["computed"])
+          == (0x8BD58, 0x862B, 0x2AF9) and stock_event["p0601"] is None)
+    if "gui" in globals():
+        preview = gui.file_checksum_preview(factory)
+        for lang in ("ru", "en"):
+            i18n.set_lang(lang)
+            said = []
+            fake.say = said.append
+            App.on_event(fake, stock_event)
+            message = gui.checksum_preview_text(preview)
+            check(f"{lang}: preview and CLI event display the same exact result",
+                  all(x in message for x in ("I414DA01", "0x8BD58", "0x862B", "0x2AF9"))
+                  and said == [message + "\n"])
+
+print("[11] reference comparison and ROM checksum are independent in the final verdict")
+import tempfile
+
+with tempfile.TemporaryDirectory() as folder:
+    image = Path(folder) / "input.bin"
+    reference = Path(folder) / "reference.bin"
+    sample = checksum_fixture(C.PAGE - 1)
+    sample.extend(bytes(0xC0000 - len(sample)))
+    cp = C.find_params(sample)
+    sample[cp.field:cp.field + 4] = C.expected(sample, cp)
+    bad = sample.copy()
+    bad[cp.field] ^= 1
+    for source, ref, expected_rc, ref_status, rom_status, label in (
+        (bad, bad, 0, "match", "mismatch", "byte-identical"),
+        (sample, bad, 1, "different", "match", "files differ"),
+    ):
+        image.write_bytes(source)
+        reference.write_bytes(ref)
+        output, events = io.StringIO(), io.StringIO()
+        rc = K.main(["--verify", str(image), "--reference", str(reference), "--progress", "json"],
+                    log=output, events=events)
+        result = json.loads(events.getvalue().splitlines()[-1])
+        check(f"file comparison {ref_status} with ROM checksum {rom_status}",
+              rc == expected_rc and result["ok"] == (rc == 0)
+              and result["reference_status"] == ref_status
+              and result["rom_checksum_status"] == rom_status
+              and f"input vs reference: {label} | input ROM checksum: {rom_status.upper()}"
+              in output.getvalue())
+        if "gui" in globals():
+            import threading
+            _, summary, sums = gui.inspect_local_files([image, reference], threading.Event())
+            check(f"comparison reports the two independent ROM results for {ref_status}",
+                  sums == ["ui.hash_rom_mismatch" if source is bad else "ui.file_checksum_match",
+                           "ui.hash_rom_mismatch"]
+                  and (summary == i18n.t("ui.hash_match")) == (ref_status == "match"))
 
 print()
 if fails:

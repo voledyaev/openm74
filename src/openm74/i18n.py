@@ -76,7 +76,7 @@ def get_lang():
     return _lang
 
 
-def t(key, *args):
+def t(key, *args, lang=None):
     """Look a string up in the current language.
 
     A missing key returns the key itself rather than raising: a half-translated build should
@@ -87,7 +87,7 @@ def t(key, *args):
     row = STRINGS.get(key)
     if row is None:
         return key
-    s = row.get(_lang) or row.get(DEFAULT) or key
+    s = row.get(lang or _lang) or row.get(DEFAULT) or key
     return (s % args) if args else s
 
 
@@ -105,6 +105,339 @@ def missing():
 # The catalogue.  Keys are dotted and grouped by where they appear, so a screen can be
 # reviewed by reading one block rather than by hunting.
 STRINGS = {
+    "offline.title": {"ru": "Работа с файлами · без ЭБУ", "en": "Files only · offline"},
+    "offline.info": {
+        "ru": "Поиск адаптеров, чтение и запись ЭБУ отключены.",
+        "en": "Adapter detection, ECU reads and writes are disabled.",
+    },
+    "offline.files": {
+        "ru": "Выберите образ для проверки размера и КС или откройте сравнение двух файлов.",
+        "en": "Choose an image to check its size and checksum, or compare two files.",
+    },
+    "offline.records": {
+        "ru": "Откройте «История…», чтобы посмотреть результаты, сверить файлы "
+              "или сохранить отчёт. Папка карточек — %s",
+        "en": "Use Job history… to review attempts, check files or export a report. "
+              "Record folder — %s",
+    },
+    "offline.status": {
+        "ru": "Состояние ЭБУ по файлам неизвестно.",
+        "en": "The current ECU state cannot be determined from files.",
+    },
+    "record.trial": {
+        "ru": "УЧЕБНЫЙ ПРИМЕР · Синтетические файлы. Операций с ЭБУ не было.",
+        "en": "TRAINING EXAMPLE · Synthetic files. No ECU operation took place.",
+    },
+    "record.trial_only": {
+        "ru": "Учебные данные. Запись в ЭБУ запрещена.",
+        "en": "Training data cannot be written to an ECU.",
+    },
+    "record.check": {"ru": "Сверить файлы", "en": "Check files"},
+    "record.checked": {
+        "ru": "Размеры и SHA-256 образа и исходной резервной копии совпали с карточкой. "
+              "Блок не проверялся.",
+        "en": "Image and original backup sizes and SHA-256 match the record. "
+              "The ECU has not been checked.",
+    },
+    "record.boot_changed": {
+        "ru": "Загрузочный сектор этого снимка отличается от исходной резервной копии.",
+        "en": "The boot sector in this snapshot differs from the original backup.",
+    },
+    "record.previous": {
+        "ru": "Предыдущая попытка могла изменить память блока. Последующий отказ "
+              "до стирания не подтверждает восстановление исходного состояния.",
+        "en": "An earlier attempt may have changed flash. A later refusal before "
+              "erasure does not confirm restoration of the original state.",
+    },
+    "record.retries": {
+        "ru": "Отказ до стирания относится только к указанной попытке. Предыдущая попытка "
+              "могла изменить память блока.",
+        "en": "A refusal before erasure applies to that attempt only. A previous attempt "
+              "may have changed flash memory.",
+    },
+    "record.progress": {
+        "ru": "Подтверждено секторов до остановки: %d. Из них уже совпадали: %d.",
+        "en": "Sectors confirmed before the stop: %d. Already matched: %d.",
+    },
+    "record.excluded": {"ru": "Недоступные участки", "en": "Unmapped regions"},
+    "record.planned": {"ru": "Заданная область", "en": "Intended region"},
+    "record.reviewed": {"ru": "Задание принято", "en": "Job accepted"},
+    "record.backup-verified": {"ru": "Резервная копия проверена", "en": "Backup verified"},
+    "record.erase-requested": {"ru": "Запрошено стирание сектора", "en": "Sector erase requested"},
+    "record.sector-checked": {"ru": "Сектор проверен", "en": "Sector checked"},
+    "record.unmapped": {"ru": "Участок недоступен", "en": "Region unavailable"},
+    "record.read_title": {
+        "ru": "OpenM74 · Отчёт о чтении",
+        "en": "OpenM74 · Read report",
+    },
+    "record.read": {
+        "ru": "Чтение",
+        "en": "Read",
+    },
+    "record.write": {
+        "ru": "Запись",
+        "en": "Write",
+    },
+    "record.full": {
+        "ru": "Полный дамп",
+        "en": "Full capture",
+    },
+    "record.partial": {
+        "ru": "Неполное чтение",
+        "en": "Incomplete read",
+    },
+    "record.limited": {
+        "ru": "Заданный диапазон",
+        "en": "Requested range",
+    },
+    "record.read_size": {
+        "ru": "Запрошено %d из %d байт. Сохранено %d байт.",
+        "en": "Requested %d of %d bytes. Saved %d bytes.",
+    },
+    "record.short_by": {
+        "ru": "До конца запрошенного диапазона не хватает %d байт.",
+        "en": "Missing %d bytes from the requested range.",
+    },
+    "record.not_full": {
+        "ru": "Этот файл нельзя использовать как полную резервную копию.",
+        "en": "This file cannot serve as a full backup.",
+    },
+    "record.capture": {
+        "ru": "Сохранённый дамп",
+        "en": "Saved capture",
+    },
+    "record.read_check": {
+        "ru": "Проверить файл",
+        "en": "Check capture",
+    },
+    "record.capture_checked": {
+        "ru": "Длина и SHA-256 файла совпали с карточкой чтения.",
+        "en": "The file size and SHA-256 match the read record.",
+    },
+    "record.capture_unavailable": {
+        "ru": "Дамп недоступен. Проверьте путь в карточке чтения.",
+        "en": "Capture unavailable. Check the path in the read record.",
+    },
+    "record.capture_changed": {
+        "ru": "Размер или SHA-256 дампа изменился. Выберите исходный файл чтения.",
+        "en": "Capture size or SHA-256 has changed. Locate the original capture.",
+    },
+    "record.reference": {
+        "ru": "Эталон при чтении",
+        "en": "Reference at the time of reading",
+    },
+    "record.ref_compare": {
+        "ru": "Сравнить с эталоном",
+        "en": "Compare with reference",
+    },
+    "record.reference_changed": {
+        "ru": "Размер или SHA-256 эталона изменился с момента чтения.",
+        "en": "The reference size or SHA-256 has changed since the read.",
+    },
+    "record.reference_unavailable": {
+        "ru": "Прежний эталон недоступен. Проверьте путь в карточке.",
+        "en": "Original reference unavailable. Check the path in the record.",
+    },
+    "record.prefix": {
+        "ru": "С эталоном сверены только первые %d байт. SHA-256 этой части",
+        "en": "Only the first %d bytes of the reference were compared. SHA-256 of this part",
+    },
+    "record.whole_compare": {
+        "ru": "В окне сравнения открываются файлы целиком, включая остаток эталона.",
+        "en": "The comparison window shows whole files, including the rest of the reference.",
+    },
+    "record.ref_match": {
+        "ru": "При чтении сохранённые байты совпали с эталоном в пределах сверки.",
+        "en": "The saved bytes matched the reference within the range compared at read time.",
+    },
+    "record.ref_different": {
+        "ru": "При чтении обнаружены отличия от эталона.",
+        "en": "The capture differed from the reference at read time.",
+    },
+    "record.ref_not_requested": {
+        "ru": "При чтении эталон не задан. Независимой сверки не было.",
+        "en": "No reference supplied at read time. No independent comparison was made.",
+    },
+    "record.ref_out_of_range": {
+        "ru": "Эталон не охватывает весь запрошенный участок. Сверка не состоялась.",
+        "en": "The reference did not cover the requested region. No comparison was made.",
+    },
+    "record.ref_unavailable": {
+        "ru": "При чтении эталон оказался недоступен или пуст. Сверка не состоялась.",
+        "en": "The reference was unavailable or empty at read time. No comparison was made.",
+    },
+    "record.read_limit": {
+        "ru": "Карточка описывает момент чтения. Текущее состояние блока неизвестно.",
+        "en": "The record describes the original read. The current ECU state is unknown.",
+    },
+    "record.read_io": {
+        "ru": "Дамп сохранён, карточку чтения записать не удалось. Проверьте папку журнала.",
+        "en": "Capture saved, but the read record could not be saved. Check the log folder.",
+    },
+    "record.empty_writes": {
+        "ru": "В этой папке ещё нет карточек записи. Выберите карточку из другой папки.",
+        "en": "No write records in this folder yet. Select one from another folder.",
+    },
+    "record.title": {"ru": "История операций", "en": "Job history"},
+    "record.button": {"ru": "История…", "en": "Job history…"},
+    "record.choose": {
+        "ru": "Выберите карточку прерванной записи",
+        "en": "Choose an interrupted write",
+    },
+    "record.clear": {"ru": "Снять выбор", "en": "Clear selection"},
+    "record.empty": {
+        "ru": "Здесь появятся карточки чтения и записи. Можно открыть карточку из другой "
+              "папки.",
+        "en": "Read and write records will appear here. You can open a record from another "
+              "folder.",
+    },
+    "record.open": {"ru": "Открыть карточку…", "en": "Open record…"},
+    "record.attach": {"ru": "Подготовить продолжение", "en": "Prepare to resume"},
+    "record.attached": {"ru": "Выбрана карточка %s", "en": "Selected record %s"},
+    "record.compare": {"ru": "Сравнить копию и образ", "en": "Compare backup and image"},
+    "record.export": {"ru": "Отчёт…", "en": "Export report…"},
+    "record.close": {"ru": "Закрыть", "en": "Close"},
+    "record.report": {"ru": "OpenM74 · Отчёт о записи", "en": "OpenM74 · Write report"},
+    "record.export_error": {
+        "ru": "Отчёт не сохранён. Итог операции не изменился.",
+        "en": "Report not saved. The job outcome is unchanged.",
+    },
+    "record.export_ok": {
+        "ru": "Отчёт сохранён без путей и серийных номеров.",
+        "en": "Report saved without paths or serial numbers.",
+    },
+    "record.new_file": {
+        "ru": "Выберите новое имя отчёта в формате .txt.",
+        "en": "Choose a new .txt file name for the report.",
+    },
+    "record.record_changed": {
+        "ru": "Карточка изменилась. Откройте её заново и проверьте сведения.",
+        "en": "The record changed. Reopen it and review its contents.",
+    },
+    "record.image": {"ru": "Выбранный образ", "en": "Intended image"},
+    "record.original": {"ru": "Исходная резервная копия", "en": "Original backup"},
+    "record.later": {"ru": "Снимок перед этой попыткой", "en": "Snapshot before this attempt"},
+    "record.attempt": {"ru": "Попытка %d", "en": "Attempt %d"},
+    "record.bytes": {"ru": "%d байт", "en": "%d bytes"},
+    "record.last": {"ru": "Последний проверенный сектор", "en": "Last checked sector"},
+    "record.stage": {"ru": "Последний этап", "en": "Last stage"},
+    "record.scope": {"ru": "Область записи", "en": "Write region"},
+    "record.identity": {"ru": "Признаки блока", "en": "Target evidence"},
+    "record.boot": {"ru": "Загрузочный сектор", "en": "Boot sector"},
+    "record.limit": {
+        "ru": "Признаки блока и хеш загрузочного сектора могут совпасть у разных экземпляров. "
+              "Работоспособность двигателя не проверялась.",
+        "en": "Different units can share the same identifiers and boot sector hash. Engine "
+              "operation has not been tested.",
+    },
+    "record.unknown": {"ru": "Нет подтверждения", "en": "Unconfirmed"},
+    "record.complete": {"ru": "Запись завершена", "en": "Write complete"},
+    "record.failed": {"ru": "Попытка завершилась ошибкой", "en": "Attempt failed"},
+    "record.interrupted": {"ru": "Запись прервана", "en": "Write interrupted"},
+    "record.running": {
+        "ru": "Нет сохранённого итога. Убедитесь, что операция уже остановилась.",
+        "en": "No recorded outcome. Check that the operation has stopped.",
+    },
+    "record.unreadable": {"ru": "Не удалось открыть карточку", "en": "Cannot open record"},
+    "record.confirm": {
+        "ru": "Я проверил, что на стенде тот же физический блок и предыдущая операция "
+              "остановлена. Продолжить после повторной проверки файлов и блока?",
+        "en": "I have checked that this is the same physical ECU and the previous operation "
+              "has stopped. Resume after rechecking the files and target?",
+    },
+    "record.record_invalid": {
+        "ru": "Неподдерживаемая или повреждённая карточка.",
+        "en": "Unsupported or damaged record.",
+    },
+    "record.record_unreadable": {
+        "ru": "Не удалось прочитать карточку. Проверьте файл и права доступа.",
+        "en": "Cannot read the record. Check the file and permissions.",
+    },
+    "record.record_busy": {
+        "ru": "Карточка уже используется. Дождитесь окончания операции.",
+        "en": "Record in use. Wait for the job to finish.",
+    },
+    "record.record_complete": {
+        "ru": "Эта запись уже завершена.",
+        "en": "This write has already completed.",
+    },
+    "record.image_changed": {
+        "ru": "Образ отсутствует или его SHA-256 отличается от указанного в карточке. "
+              "Проверьте исходный файл.",
+        "en": "Image missing or SHA-256 differs from the record. Check the original file.",
+    },
+    "record.backup_unavailable": {
+        "ru": "Не найдена исходная резервная копия. Проверьте путь в карточке.",
+        "en": "Original backup unavailable. Check the path in the record.",
+    },
+    "record.backup_changed": {
+        "ru": "Исходная резервная копия не прошла сверку. Проверьте размер и SHA-256.",
+        "en": "The original backup failed verification. Check its size and SHA-256.",
+    },
+    "record.evidence_missing": {
+        "ru": "Для продолжения не хватает подтверждённых сведений о блоке или исходной копии.",
+        "en": "Not enough verified evidence about the target or original backup to resume.",
+    },
+    "record.target_changed": {
+        "ru": "Признаки блока отличаются от сохранённых. Проверьте подключение и выбор "
+              "карточки.",
+        "en": "Target evidence differs from the record. Check the connection and record "
+              "selection.",
+    },
+    "record.record_required": {
+        "ru": "Сначала выберите прерванную запись в списке карточек.",
+        "en": "Select an interrupted write from the records first.",
+    },
+    "record.record_io": {
+        "ru": "Не удалось обновить карточку. Проверьте свободное место и права записи. "
+              "Последние сведения могут отсутствовать.",
+        "en": "Could not update the record. Check free space and write permissions. Recent "
+              "information may be missing.",
+    },
+    "record.confirmation_required": {
+        "ru": "Подтвердите, что на стенде тот же блок.",
+        "en": "Confirm that this is the same physical ECU.",
+    },
+    "record.writing": {"ru": "Запись секторов", "en": "Programming sectors"},
+    "record.verifying": {"ru": "Итоговая сверка", "en": "Final verification"},
+    "record.backup": {"ru": "Получение резервной копии", "en": "Capturing backup"},
+    "record.backup-saved": {"ru": "Резервная копия сохранена", "en": "Backup saved"},
+    "record.connect": {
+        "ru": "Подключение и проверка блока",
+        "en": "Connection and identification",
+    },
+    "job.sectors": {"ru": "Записано секторов: %d, уже совпадали: %d.",
+                    "en": "Sectors programmed: %d, already matched: %d."},
+    "job.backup_failed": {"ru": "Не удалось получить проверенную резервную копию.",
+                          "en": "Could not obtain a verified backup."},
+    "job.partial": {"ru": "Сохранена часть чтения: %d байт; недостаёт %d.",
+                    "en": "Partial capture saved: %d bytes, %d missing."},
+    "job.read": {"ru": "Прочитано %d байт.", "en": "Read %d bytes."},
+    "job.read_no_reference": {"ru": "Прочитано %d байт. Эталон для сверки не задан.",
+                              "en": "Read %d bytes. No reference supplied."},
+    "job.read_match": {"ru": "Прочитано %d байт. Содержимое совпадает с эталоном.",
+                       "en": "Read %d bytes. Contents match the reference."},
+    "job.read_different": {"ru": "Прочитано %d байт. Есть отличия от эталона.",
+                           "en": "Read %d bytes. Contents differ from the reference."},
+    "job.read_unchecked": {"ru": "Прочитано %d байт. Сверка с эталоном не выполнена.",
+                           "en": "Read %d bytes. Reference comparison unavailable."},
+    "job.read_incomplete": {"ru": "Чтение не завершено.", "en": "Read incomplete."},
+    "job.write_incomplete": {"ru": "Запись не завершена. Состояние ЭБУ не подтверждено. "
+                                   "Сохраните исходную резервную копию.",
+                             "en": "Write incomplete. ECU state uncertain. "
+                                   "Keep the original backup."},
+    "job.write_refused": {
+        "ru": "Остановлено до стирания. В этой попытке флеш-память не изменялась.",
+        "en": "Stopped before erase. This attempt did not change flash memory.",
+    },
+    "job.sector_checksum": {"ru": "Запись завершена. Режим проверки по контрольной сумме.",
+                            "en": "Write complete. Sector checksum verification mode."},
+    "job.final_byte_readback": {"ru": "Запись завершена. Выполнена итоговая побайтная сверка.",
+                                "en": "Write complete. Final byte-for-byte readback passed."},
+    "job.unmapped": {"ru": "Недоступных участков: %d. Не размещено байт образа: %d.",
+                     "en": "Unmapped regions: %d. Image bytes not placed: %d."},
+    "job.boot": {"ru": "Сохранён загрузочный сектор ЭБУ; в нём %d байт отличаются от образа.",
+                 "en": "ECU boot sector preserved; %d bytes differ from the image."},
 
     # --- identity ---------------------------------------------------------
     "app.title": {
@@ -148,8 +481,8 @@ STRINGS = {
         "en": u"Wiring diagram",
     },
     "ui.files_location": {
-        "ru": u"Путь к журналу и бэкапам указан в журнале.",
-        "en": u"The log lists where logs and backups are saved.",
+        "ru": u"Откройте «Журнал», чтобы узнать папку резервных копий.",
+        "en": u"Open the log to find the backup folder.",
     },
     "ui.operation": {
         "ru": u"Операция с прошивкой",
@@ -163,17 +496,218 @@ STRINGS = {
         "ru": u"Запись образа с резервной копией и проверкой результата.",
         "en": u"Write an image with a backup and verification.",
     },
+    "ui.hash_compare": {"ru": "Сравнить файлы…", "en": "Compare files…"},
+    "ui.hash_file": {"ru": "Файл %d", "en": "File %d"},
+    "ui.hash_recheck": {"ru": "Проверить снова", "en": "Check again"},
+    "ui.hash_retry_changed": {
+        "ru": "Проверка повторится автоматически, если проблемный файл появится или изменится.",
+        "en": "The check will run again automatically if the affected file appears or changes.",
+    },
+    "ui.hash_stale": {
+        "ru": "Файл изменён, заменён или удалён после проверки. Нажмите «Проверить снова».",
+        "en": "A file changed, was replaced or was removed after this check. Click Check again.",
+    },
+    "ui.hash_busy": {"ru": "Вычисление SHA-256…", "en": "Computing SHA-256…"},
+    "ui.hash_same_file": {
+        "ru": "Оба пути ведут к одному файлу. Для проверки копии выберите отдельный файл.",
+        "en": "Both paths point to the same file. To check a copy, select a separate file.",
+    },
+    "ui.hash_empty": {
+        "ru": "Файл пуст (0 байт). Выберите файл с данными.",
+        "en": "The file is empty (0 bytes). Choose a file containing data.",
+    },
+    "ui.hash_match": {
+        "ru": "SHA-256 файлов совпадает. Различающихся байтов: 0.",
+        "en": "The file hashes match. Differing bytes: 0.",
+    },
+    "ui.hash_differ": {
+        "ru": "Различающихся байтов: %d. Первое отличие по смещению 0x%X от начала файла.",
+        "en": "Differing bytes: %d. First difference at file offset 0x%X.",
+    },
+    "ui.hash_sizes": {
+        "ru": "Размеры различаются. Файл 1: %d Б. Файл 2: %d Б.",
+        "en": "Sizes differ. File 1: %d bytes. File 2: %d bytes.",
+    },
+    "ui.hash_overlap_match": {
+        "ru": "Короткий файл целиком совпадает с началом длинного (%d Б).",
+        "en": "The shorter file matches the first %d bytes of the longer file.",
+    },
+    "ui.hash_overlap_differ": {
+        "ru": "В общей части различающихся байтов: %d. Первое отличие по смещению 0x%X.",
+        "en": "Differing bytes within the common length: %d. First difference at file offset 0x%X.",
+    },
+    "ui.hash_extra_bytes": {
+        "ru": "Дополнительные данные файла %d начинаются со смещения 0x%X и занимают %d Б.",
+        "en": "File %d is longer. Starting at offset 0x%X, it has %d additional bytes.",
+    },
+    "ui.hash_copy_offset": {
+        "ru": "Копировать %s для поиска по картам",
+        "en": "Copy %s for map search",
+    },
+    "ui.hash_copied_offset": {"ru": "Скопировано %s", "en": "Copied %s"},
+    "ui.csv_export": {"ru": "Все диапазоны в CSV…", "en": "Export all ranges to CSV…"},
+    "ui.csv_saving": {"ru": "Сохранение CSV…", "en": "Saving CSV…"},
+    "ui.csv_saved": {"ru": "Отчёт CSV сохранён в %s", "en": "CSV report saved to %s"},
+    "ui.csv_unsafe": {
+        "ru": "Выберите отдельный файл CSV. Этот путь ведёт к исходному файлу, ссылке или папке.",
+        "en": "Choose a separate CSV file. This path is an input, a link, or a special file.",
+    },
+    "ui.csv_suffix": {"ru": "Выберите имя с расширением .csv.", "en": "Use a .csv filename."},
+    "ui.csv_target_changed": {
+        "ru": "Файл отчёта изменился во время экспорта. Выберите путь ещё раз.",
+        "en": "The report destination changed during export. Choose the path again.",
+    },
+    "ui.hash_ranges": {
+        "ru": "Диапазоны отличий, показано %d из %d (границы включительно)",
+        "en": "Difference ranges, showing %d of %d (inclusive offsets)",
+    },
+    "ui.hash_range": {
+        "ru": "0x%08X–0x%08X  ·  %d Б",
+        "en": "0x%08X–0x%08X  ·  %d B",
+    },
+    "ui.range_copy": {"ru": "Копировать диапазон", "en": "Copy range"},
+    "ui.range_copied": {"ru": "Диапазон скопирован", "en": "Range copied"},
+    "ui.range_reversed": {
+        "ru": "Конец диапазона должен быть не меньше начала.",
+        "en": "The end offset must be at or after the start.",
+    },
+    "ui.range_not_inside": {
+        "ru": "Указанные границы должны лежать внутри одного диапазона отличий.",
+        "en": "Both offsets must lie within one difference range.",
+    },
+    "ui.range_query": {"ru": "Номер или адрес 0x…", "en": "Number or offset 0x…"},
+    "ui.range_go": {"ru": "Перейти", "en": "Go"},
+    "ui.range_bad_query": {
+        "ru": "Введите номер, смещение (0x1A) или границы (@0x1A-0x2F).",
+        "en": "Enter a number, an offset (0x1A), or a range (@0x1A-0x2F).",
+    },
+    "ui.range_bad_number": {
+        "ru": "Номер диапазона должен быть от 1 до %d.",
+        "en": "Enter a range number from 1 to %d.",
+    },
+    "ui.range_equal_at": {
+        "ru": "По смещению 0x%X байты обоих файлов совпадают.",
+        "en": "Both files have the same byte at offset 0x%X.",
+    },
+    "ui.range_outside_files": {
+        "ru": "Смещение находится за концом обоих файлов.",
+        "en": "The offset is beyond the end of both files.",
+    },
+    "ui.range_previous": {"ru": "← Предыдущий", "en": "← Previous"},
+    "ui.range_next": {"ru": "Следующий →", "en": "Next →"},
+    "ui.range_position": {
+        "ru": "Диапазон %d из %d  ·  0x%X–0x%X  ·  %d Б",
+        "en": "Range %d of %d  ·  0x%X–0x%X  ·  %d B",
+    },
+    "ui.range_index_error": {
+        "ru": "Список для переходов недоступен. Повторите проверку или сохраните диапазоны в CSV.",
+        "en": "Range navigation is unavailable. Check again or export the ranges to CSV.",
+    },
+    "ui.hash_hex": {
+        "ru": "Байты у отличия 0x%X  ·  [ ] отличие, -- конец файла",
+        "en": "Bytes at difference 0x%X  ·  [ ] difference, -- end of file",
+    },
+    "ui.hash_unreadable": {
+        "ru": "Не удалось открыть обычный файл.", "en": "Unable to open a regular file.",
+    },
+    "ui.hash_changed": {
+        "ru": "Файл изменился при чтении.", "en": "The file changed while being read.",
+    },
+    "ui.hash_rom_label": {"ru": "КС ПЗУ", "en": "ROM checksum"},
+    "ui.hash_rom_size": {
+        "ru": "Не проверена. Для проверки КС в этом окне нужен образ 768 или 832 КиБ.",
+        "en": "Not checked. This window checks ROM images of 768 or 832 KiB.",
+    },
+    "ui.hash_rom_mismatch": {
+        "ru": "Записанная в файле КС расходится с расчётной.",
+        "en": "The stored checksum differs from the calculated value.",
+    },
+    "ui.hash_scope": {
+        "ru": "SHA-256 сравнивает содержимое файлов. КС ПЗУ проверяется внутри каждого образа. "
+              "Для оценки совместимости нужны данные ЭБУ.",
+        "en": "SHA-256 compares file contents. The ROM checksum is checked within each image. "
+              "Assessing compatibility requires ECU information.",
+    },
+    "ui.folder_dump": {"ru": u"Папка образа", "en": u"Show dump in folder"},
+    "ui.folder_partial": {"ru": u"Папка неполного образа", "en": u"Show partial dump in folder"},
+    "ui.folder_backup": {"ru": u"Папка резервной копии", "en": u"Show backup in folder"},
+    "ui.saved_missing": {
+        "ru": u"Сохранённый файл был удалён, перемещён или изменён:\n%s",
+        "en": u"The saved file was removed, moved or changed:\n%s",
+    },
+    "ui.folder_failed": {
+        "ru": u"Не удалось открыть папку файла %s\n%s",
+        "en": u"Could not open the folder for %s\n%s",
+    },
     "ui.output_file": {
         "ru": u"Файл для сохранения",
         "en": u"Output file",
+    },
+    "ui.last_read_path": {
+        "ru": u"Последний выбранный путь для чтения",
+        "en": u"Last selected read destination",
     },
     "ui.output_before_read": {
         "ru": u"Папка и имя будут выбраны перед чтением",
         "en": u"Choose the folder and filename before reading",
     },
+    "ui.image_not_found": {
+        "ru": u"Файл по этому пути не найден. Проверьте путь или выберите файл заново.",
+        "en": u"No file was found at this path. Check the path or choose the file again.",
+    },
+    "ui.image_is_folder": {
+        "ru": u"Выбрана папка. Выберите в ней файл образа.",
+        "en": u"This path is a folder. Choose the image file inside it.",
+    },
+    "ui.image_no_access": {
+        "ru": u"Нет доступа к этому пути. Проверьте права доступа к файлу и папке.",
+        "en": u"Access to this path was denied. Check the file and folder permissions.",
+    },
+    "ui.image_not_regular": {
+        "ru": u"Этот путь указывает на специальный файл. Выберите обычный файл образа.",
+        "en": u"This path points to a special file. Choose a regular image file.",
+    },
+    "ui.image_path_error": {
+        "ru": u"Не удалось открыть путь к образу. Проверьте путь и доступность диска.",
+        "en": u"The image path is unavailable. Check the path and that the drive is accessible.",
+    },
     "ui.no_image": {
         "ru": u"Выберите доступный файл образа",
         "en": u"Choose a readable image file",
+    },
+    "ui.preproduction_sum": {
+        "ru": "Досерийный I414DA01. По адресу файла 0x8BD58 записано 0x%04X, "
+              "расчётная сумма 0x%04X. Это расхождение присутствует в заводском эталоне.",
+        "en": "Pre-production I414DA01. File offset 0x8BD58 stores 0x%04X, "
+              "and the computed sum is 0x%04X. The factory reference has this discrepancy.",
+    },
+    "ui.file_checksum_busy": {
+        "ru": u"Проверяем контрольную сумму файла…",
+        "en": u"Checking the file checksum…",
+    },
+    "ui.file_checksum_match": {
+        "ru": u"Контрольная сумма ПЗУ в файле совпадает с расчётной.",
+        "en": u"The file’s stored ROM checksum matches the calculated value.",
+    },
+    "ui.file_checksum_mismatch": {
+        "ru": u"Внимание: контрольная сумма ПЗУ расходится. При записи файл не исправляется.",
+        "en": u"Warning: ROM checksum mismatch. Writing preserves the file’s original bytes.",
+    },
+    "ui.file_checksum_unknown": {
+        "ru": u"Контрольная сумма ПЗУ не проверена: схема в этом файле не распознана.",
+        "en": u"ROM checksum unchecked: the checksum scheme in this file could not be identified.",
+    },
+    "ui.file_checksum_read_error": {
+        "ru": u"Не удалось прочитать полный образ. Проверьте файл и права доступа.",
+        "en": u"Could not read the complete image. Check the file and its permissions.",
+    },
+    "ui.file_checksum_failed": {
+        "ru": u"Не удалось проверить контрольную сумму ПЗУ этого файла.",
+        "en": u"The file’s ROM checksum could not be checked.",
+    },
+    "ui.file_changed": {
+        "ru": u"Файл изменился. Перед записью проверьте новый результат.",
+        "en": u"The file changed. Review its new status before writing.",
     },
     "ui.image_details": {
         "ru": u"%s · %d КБ",
@@ -237,6 +771,10 @@ STRINGS = {
               u"начнётся.",
         "en": u"A full backup is taken before writing in both modes, and a write that "
               u"cannot get one does not start.",
+    },
+    "ui.resume_review": {
+        "ru": "Для этой попытки выбрано продолжение. Совпадающие секторы будут пропущены.",
+        "en": "Resume selected for this attempt. Matching sectors will be skipped.",
     },
     "ui.resume_check": {
         "ru": u"Продолжить прерванную запись — читать каждый сектор и пропускать уже "
@@ -312,44 +850,14 @@ STRINGS = {
         "en": u"Log copied to the clipboard.",
     },
     "st.saved": {"ru": u"Журнал сохранён: %s", "en": u"Log saved: %s"},
+    "st.pick_port": {"ru": u"Выберите порт адаптера в списке слева.",
+                     "en": u"Select the adapter port in the list on the left."},
     "st.no_adapter": {
         "ru": u"Адаптер не найден. Подключите кабель и нажмите «Обновить».",
         "en": u"No adapter found. Connect the cable and press Refresh.",
     },
     "st.reading": {"ru": u"Чтение образа из ЭБУ", "en": u"Reading the image from the ECU"},
     "st.writing": {"ru": u"Запись образа в ЭБУ", "en": u"Writing the image to the ECU"},
-    "st.done_verified": {"ru": u"Готово, проверено.", "en": u"Done, verified."},
-    # A write that met a region nothing can store bytes in has NOT done what was asked, and
-    # "Done, verified" would be the green line this project exists to not print.
-    "st.done_unplaced": {
-        "ru": u"Записано и проверено, но %d участ. не принимают запись: %d байт образа "
-              u"на блок не легли. Подробности в журнале.",
-        "en": u"Written and verified, but %d region(s) accept nothing: %d byte(s) of the "
-              u"image are not on the ECU. The log has the detail.",
-    },
-    # A read is NOT verified: the streaming dump carries no checksum and the only check is
-    # its total length.  Saying "verified" there claimed something nobody had done.
-    "st.read_done": {
-        "ru": u"Готово: образ прочитан целиком. Сверка с ЭБУ не выполнялась — это потоковое "
-              u"чтение, его нечем проверить на лету.",
-        "en": u"Done: the image was read in full. It has not been verified against the ECU — "
-              u"a streaming read carries nothing to check it against.",
-    },
-    "st.not_finished": {
-        "ru": u"Операция не завершилась. Смотрите журнал ниже и раздел «Если не работает».",
-        "en": u"The operation did not complete. See the log below and the "
-              u"“If it does not work” section.",
-    },
-    "st.resume_armed": {
-        "ru": u" Режим продолжения включён автоматически.",
-        "en": u" Resume mode has been switched on automatically.",
-    },
-    "st.write_unfinished": {
-        "ru": u"Запись не завершена. Режим продолжения включён автоматически — запустите ту "
-              u"же запись снова, уже записанные секторы будут пропущены.",
-        "en": u"The write did not finish. Resume mode is on — run the same write again and "
-              u"the sectors already written will be skipped.",
-    },
     "st.backup_at": {"ru": u"→ бэкап: %s\n", "en": u"→ backup: %s\n"},
     "st.unwritable": {
         "ru": u"→ 0x%06X: не записывается (не флеш)",
@@ -473,16 +981,31 @@ STRINGS = {
               u"instead of before. Cycle the power and try again.",
     },
     "vd.link": {
-        "ru": u"Связь оборвалась. Запустите ту же операцию снова — запись продолжится с "
-              u"места остановки.",
-        "en": u"The link was lost. Run the same operation again — the write continues from "
-              u"where it stopped.",
+        "ru": u"Связь оборвалась. Проверьте соединение и посмотрите в журнале, "
+              u"на каком этапе это произошло.",
+        "en": u"The link was lost. Check the connection and see the log for the last stage.",
     },
     "vd.read": {
         "ru": u"Чтение не завершено: поток встал, образ неполный. Передёрните питание и "
               u"повторите.",
         "en": u"The read did not finish: the stream stalled and the image is incomplete. "
               u"Cycle the power and repeat.",
+    },
+    "vd.output_is_reference": {
+        "ru": u"Для сохранения выбран эталонный файл. Выберите другой путь для дампа.",
+        "en": u"The selected output is the reference file. Choose another path for the dump.",
+    },
+    "vd.stopped_untouched": {
+        "ru": u"Остановлено по запросу. Память ЭБУ осталась без изменений.",
+        "en": u"Stopped by request. ECU flash is unchanged.",
+    },
+    "vd.stopped_partial": {
+        "ru": u"Запись остановлена между секторами. Записанные секторы проверены.",
+        "en": u"Write stopped between sectors. The sectors written were verified.",
+    },
+    "vd.output_error": {
+        "ru": u"Не удалось сохранить файл. Подробности в журнале.",
+        "en": u"Could not save the file. See the log for details.",
     },
     "vd.generic": {
         "ru": u"Защита сработала, работа остановлена. Смотрите журнал.",
@@ -511,11 +1034,10 @@ STRINGS = {
     "dl.quit_title": {"ru": u"Остановить запись?", "en": u"Stop the write?"},
     "dl.quit_body": {
         "ru": u"Программа завершит текущий сектор, закроет адаптер и затем окно. "
-              u"Полная прошивка может остаться записанной частично; для завершения "
-              u"потребуется повторная запись с продолжением.\n\n"
+              u"Образ может остаться записанным частично. Сохраните исходную резервную копию.\n\n"
               u"Не отключайте питание и кабель, пока окно не закроется. Продолжить?",
         "en": u"The current sector will finish before the adapter and window close. "
-              u"The full image may remain partly written; resume the write to finish it.\n\n"
+              u"The image may remain partly written. Keep the original backup.\n\n"
               u"Keep power and the cable connected until the window closes. Continue?",
     },
     "dl.quit_read_title": {"ru": u"Закрыть после чтения?", "en": u"Close after reading?"},
@@ -529,14 +1051,32 @@ STRINGS = {
         "ru": u"Дожидаемся завершения чтения и закрытия адаптера…",
         "en": u"Waiting for the read to finish and the adapter to close…",
     },
+    "ui.blocking": {"ru": "Запуск заблокирован", "en": "Start blocked"},
+    "ui.warnings": {"ru": "Предупреждения", "en": "Warnings"},
+    "ui.read_target_blocked": {"ru": "Нельзя заменить выбранный файл дампа: %s",
+                               "en": "Cannot replace the selected dump file: %s"},
+    "ui.storage_denied": {
+        "ru": "Невозможно сохранить файл в папке %s (%s).",
+        "en": "Cannot save a file in %s (%s).",
+    },
+    "ui.storage_low": {
+        "ru": "В папке %s свободно %d Б, требуется как минимум %d Б.",
+        "en": "The folder %s has %d B free. At least %d B is required.",
+    },
+    "ui.backup_free": {"ru": "Свободно для резервной копии: %d Б.",
+                       "en": "Free space for the backup: %d B."},
+    "ui.settings_changed": {"ru": "Настройки операции изменились. Проверьте задание повторно.",
+                            "en": "Job settings changed. Review the job again."},
+    "ui.override_warning": {"ru": "Включено разрешение записи в неопознанный ЭБУ.",
+                            "en": "The override for an unidentified ECU is enabled."},
     "dl.confirm_title": {"ru": u"Подтверждение записи", "en": u"Confirm the write"},
     "dl.confirm_body": {
-        "ru": u"Будет перезаписана прошивка ЭБУ.\n\nРежим: %s\n\nПеред записью программа "
-              u"снимет полный бэкап текущей прошивки, и без\nнего запись не начнётся. "
+        "ru": u"Будет перезаписана прошивка ЭБУ.\n\nФайл: %s\nПорт: %s\nРежим: %s\n\n"
+              u"Запись начнётся после сохранения полной резервной копии текущей прошивки. "
               u"Загрузочный сектор не затрагивается.\n\nБэкап будет сохранён в:\n%s\n\n"
               u"Займёт %s. Не отключайте питание и кабель.",
-        "en": u"The ECU's firmware will be overwritten.\n\nMode: %s\n\nA full backup of the "
-              u"current firmware is taken first, and the write\ndoes not start without it. "
+        "en": u"The ECU's firmware will be overwritten.\n\nFile: %s\nPort: %s\nMode: %s\n\n"
+              u"Writing starts only after the program saves a full backup of the current firmware. "
               u"The boot sector is left untouched.\n\nThe backup will be saved to:\n%s\n\n"
               u"This takes %s. Do not disconnect power or the cable.",
     },
@@ -596,16 +1136,13 @@ STRINGS = {
               u"and repeat.",
     },
     "why.verify_failed": {
-        "ru": u"Защита сработала: несовпадение поймано, работа остановлена. Запустите "
-              u"запись снова — она перепишет проблемный сектор.",
-        "en": u"A safety check fired: a mismatch was caught and the run stopped. Start the "
-              u"write again and it will rewrite the sector that failed.",
+        "ru": u"Сверка выявила несовпадение. Работа остановлена. Адрес и подробности — в журнале.",
+        "en": u"Verification mismatch. The run stopped. See the log for the address and details.",
     },
     "why.link_lost": {
-        "ru": u"Связь оборвалась. Запустите ту же операцию снова — запись продолжится с "
-              u"места остановки.",
-        "en": u"The link was lost. Run the same operation again — the write continues from "
-              u"where it stopped.",
+        "ru": u"Связь оборвалась. Проверьте соединение и посмотрите в журнале, "
+              u"на каком этапе это произошло.",
+        "en": u"The link was lost. Check the connection and see the log for the last stage.",
     },
 
     # --- the drawings -----------------------------------------------------
@@ -876,14 +1413,15 @@ difference is how hard the written data is checked.
 
 ЕСЛИ ЗАПИСЬ ВСЁ-ТАКИ ПРЕРВАЛАСЬ
 
-Блок в этот момент не запустится — это ожидаемо, часть прошивки стёрта.
-Ничего необратимого не произошло: заводской загрузчик в ПЗУ цел и от
-содержимого флеша не зависит.
+Сначала проверьте итог операции. Если стирание уже началось, состояние
+прошивки может быть неопределённым. Сохраните исходную резервную копию.
 
-  • программа сама включит галочку «Продолжить прерванную запись». Запустите
-    запись того же файла ещё раз — уже записанные секторы будут пропущены,
-    работа продолжится с места обрыва
-  • если сомневаетесь в файле — залейте бэкап, снятый перед записью
+Перед новой попыткой проверьте, что выбраны тот же ЭБУ и тот же файл.
+Откройте «История…», выберите нужную карточку и проверьте исходную копию.
+«Подготовить продолжение» только заполняет форму. Перед запуском подтвердите,
+что на стенде тот же блок. Программа заново сверяет секторы и пропускает
+совпадающие. Выбор действует на одну попытку. Следующая копия может содержать
+частично записанный образ.
 """,
         "en": u"""
 WHAT IS IN PLACE SO THE ECU DOES NOT GET RUINED
@@ -913,14 +1451,14 @@ WHAT IS IN PLACE SO THE ECU DOES NOT GET RUINED
 
 IF THE WRITE WAS INTERRUPTED ANYWAY
 
-The ECU will not run at that point — expected, part of the firmware is erased.
-Nothing irreversible has happened: the factory loader lives in ROM and does not
-depend on flash contents.
+Check the job outcome first. If erase had started, the state of the firmware
+may be uncertain. Keep the original backup.
 
-  • the program switches on "Resume an interrupted write" for you. Run the same
-    write again — the sectors already written are skipped and the job continues
-    from where it stopped
-  • if you doubt the file, flash the backup taken before the write
+Before starting another attempt, check that the ECU and the file are the same.
+Open "Job history…", select the record and check the original backup.
+"Prepare to resume" fills in the form. Confirm the same physical ECU before
+starting. The program reads the sectors again and skips those that match.
+This selection is for one attempt. A new backup may contain a partly written image.
 """}),
 
     ("help.trouble", {
@@ -949,9 +1487,9 @@ depend on flash contents.
     +12 на пине 16 адаптера и уберите провод подальше от силовых кабелей.
 
 Запись остановилась с сообщением о несовпадении
-    Это защита сработала как надо: несовпадение поймано, до конца работа не
-    доведена. Запустите запись того же файла снова — она продолжит с места
-    остановки и перепишет проблемный сектор.
+    Откройте журнал и проверьте адрес несовпадения. Сохраните исходную
+    резервную копию. Перед повторной попыткой проверьте ЭБУ и файл. Если хотите
+    пропускать уже совпадающие секторы, выберите «Продолжить прерванную запись».
 
 Ничего из перечисленного не помогло
     Сохраните текст из журнала целиком: в нём есть всё для разбора — какая
@@ -982,9 +1520,9 @@ A great many retry messages in the log
     +12 V on pin 16 of the adapter, and move the wire away from power cables.
 
 The write stopped with a mismatch message
-    That is the safety net doing its job: a mismatch was caught and the run was not
-    carried through. Start the same write again — it continues from where it stopped
-    and rewrites the sector that failed.
+    Find the mismatch address in the log and keep the original backup. Before a
+    new attempt, check the ECU and image. To skip sectors that already match,
+    select "Resume an interrupted write".
 
 None of the above helped
     Save the whole log text: it has everything needed to work this out — which speed

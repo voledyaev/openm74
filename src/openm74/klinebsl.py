@@ -10,8 +10,9 @@ Protocol (Infineon XC2200 UM ch.10, standard UART BSL -- same BootROM as XC2765X
   2. host -> EXACTLY 32 bytes ; loaded to PSRAM 0xE00000, then JMP 0xE00000
   BootROM leaves DPP1=0x81, so ASC0=USIC0 regs sit at 16-bit addresses 0x40xx:
      RBUF=0x405C  PSR=0x4044  PSCR=0x4048  TBUF00=0x4080  (TBUF00 = inferred)
-  Flash is directly memory-mapped for READS at 0xC00000 (832 KB).  Stage in RAM
-  only reads flash + writes ASC0 -> it CANNOT brick the ECU (no flash writes).
+  Flash is directly memory-mapped for reads at 0xC00000 (832 KB). The one-shot
+  reader transmits flash contents over ASC0. The separate monitor also implements
+  erase and program commands.
 
 Usage (installed as `openm74`; `openm74 --help` is the authority, this is the tour):
   openm74 --port COM3                      # single handshake (0x00 -> 0xD5)
@@ -32,6 +33,13 @@ Power-cycle the ECU (A4/B2 asserted) before each run so the BSL is freshly armed
 """
 import sys, os, time, json
 import threading
+import tempfile
+import stat
+import hashlib
+
+from . import read_record
+from .job_record import RecordError, RecordWriter, is_trial_image, list_records, read_regular
+from .outcome import JobEvidence, headline
 from .session import Session, SessionParser, current_session, print_log as print
 
 # Keep one physical bench operation per process. Session state is independent, but
@@ -570,6 +578,14 @@ def check_identity(k, force=False):
           chipid=ident["chipid"] if ident else None,
           flash_bytes=ident["flash_bytes"] if ident else None,
           forced=bool(force and not ok))
+    record = current_session().record
+    if record:
+        evidence = None
+        if ok:
+            evidence = {key: ident[key] for key in
+                        ("manuf", "chipid", "revision", "mem_type", "flash_bytes")}
+            evidence["modules"] = sorted(mods)
+        record.target(evidence)
     if ok:
         return True
     print("[kline] THIS IS NOT THE ECU THIS TOOL WAS BUILT FOR:")
@@ -607,18 +623,32 @@ def check_identity(k, force=False):
 #   progress  op, done, total, unit, and whatever of rate/eta/retries is known
 #   problem   something survivable worth surfacing: a retry, an unwritable region
 #   result    the outcome of a phase that can pass or fail: read, write, verify.
-#             THE VERDICT RULE: an operation succeeded iff at least one result arrived and
-#             none of them said ok=false.  Absence of results is not success.
+#   summary   opt-in final outcome of a standard read or write, including method and exclusions
 
 
 def event(kind, /, **fields):
-    """Emit one event, if a machine is listening.  Cheap and silent when it is not.
+    """Record job evidence and emit a JSON event when a machine is listening.
 
     The kind is positional-ONLY, and that is not stylistic: `event("problem",
     kind="unwritable", ...)` is the natural way to write a problem event, and with an
     ordinary parameter that call collides with this function's own signature -- which it
     did, on the one code path that only runs when a region turns out not to be flash."""
-    if current_session().events is None:
+    state = current_session()
+    if state.job is not None:
+        state.job.observe(kind, fields)
+    if state.record:
+        if kind == "stage" and fields.get("stage") in (
+                "handshake", "handoff", "calibrated", "identity", "backup", "writing", "verifying"):
+            state.record.phase(fields["stage"])
+        elif kind == "progress" and fields.get("op") == "write" and fields.get("unit") == "sectors":
+            addr = fields["addr"]
+            disposition = ("unmapped" if addr in state.job.unmapped else
+                           "matched" if fields.get("skipped") else "programmed")
+            state.record.sector(addr, disposition)
+        elif kind == "problem" and fields.get("kind") == "unmapped":
+            state.record.attempt["excluded"].append(dict(addr=fields["addr"],
+                                                         image_bytes=fields["image_bytes"]))
+    if state.events is None:
         return
     fields["event"] = kind
     try:
@@ -677,7 +707,8 @@ def check_monitor_blob():
     The .bin is a build artifact and need not be present in a deployed tool; when it
     is, a mismatch means the .asm moved and the blob was not refreshed."""
     try:
-        ref = open(MON_ASM_BIN, "rb").read()
+        with open(MON_ASM_BIN, "rb") as f:
+            ref = f.read()
     except Exception:
         return None
     # Byte-for-byte, including the two immediates the host patches at run time: those hold
@@ -1818,6 +1849,13 @@ def split_oneshot(buf):
     return buf[start:], "resynced at +%d (nominal +%d)" % (start, ONESHOT_START)
 
 
+def read_image_file(path):
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise OSError("expected a regular image file: %s" % path)
+    with open(path, "rb") as f:
+        return f.read()
+
+
 def load_reference():
     """The reference dump, or None -- and it SAYS which, instead of skipping in silence.
 
@@ -1829,76 +1867,95 @@ def load_reference():
     if not current_session().reference:
         return None
     try:
-        return open(current_session().reference, "rb").read()
-    except Exception as e:
+        state = current_session()
+        if state.read_record_dir is None:
+            return read_image_file(state.reference)
+        path = os.path.realpath(state.reference)
+        data = read_image_file(path)
+        state.read_reference = dict(path=path, bytes=len(data),
+                                    sha256=hashlib.sha256(data).hexdigest().upper(),
+                                    compared_bytes=None, compared_sha256=None)
+        return data
+    except OSError as e:
         print("[kline]   (reference dump set but unreadable, so no comparison: %s)" % e)
         return None
 
 
-def compare_report(data, label="dump"):
-    """Print how `data` lines up with the reference dump of this ECU, and say whether it did.
-
-    Returns True when no reference is requested or a nonempty reference matches.
-    An unreadable reference, empty pair or differing bytes returns False.  The
-    return value is what --verify hands the shell, so a script can use it as a gate."""
+def report_image_checks(data, label):
     import hashlib
+    digest = hashlib.sha256(data).hexdigest().upper()
+    print("[kline] %s: %d bytes  sha256=%s" % (label, len(data), digest))
+    return digest, rom_checksum_report(data, label)
 
-    print("[kline] %s: %d bytes  sha256=%s" % (label, len(data),
-          hashlib.sha256(data).hexdigest().upper()))
-    # ROM checksum self-consistency, for every file this looks at.  A statement about
-    # the image, not a gate: a mismatch may be deliberate (a tuner's unfinished file)
-    # and is not this tool's to refuse.
-    rom_checksum_report(data, label)
-    agreed = True
-    for name, path in (("reference dump", current_session().reference),):
-        if not path:
-            # Not an error, and it must not look like one: no reference is the DEFAULT.
-            # Printing an errno for an empty filename reads as a malfunction and invites
-            # people to go hunting for a file the project deliberately does not ship.
-            print("[kline]   vs %-14s no reference set (--reference or OPENM74_REFERENCE)"
-                  % name)
-            continue
-        try:
-            with open(path, "rb") as f:
-                ref = f.read()
-        except OSError as e:
-            print("[kline]   vs %-14s FAILED (%s)" % (name, e))
-            agreed = False
-            continue
-        n = min(len(data), len(ref))
-        if not data and not ref:
-            print("[kline]   both files are EMPTY -- no image was verified")
-            agreed = False
-            continue
-        # The length check comes FIRST.  `if not n: continue` used to run ahead of it, so a
-        # zero-byte file -- a full disk, a cancelled copy, a stray `> backup.bin` -- printed
-        # no comparison at all and exited 0, while a merely short one exited 1.  The empty
-        # case is the one where `openm74 --verify backup.bin && openm74 --flash new.bin
-        # --yes` is most dangerous, because there is no backup behind it whatsoever.
-        if len(data) != len(ref):
-            # A LENGTH mismatch is a mismatch.  Comparing min(len) and reporting
-            # "1024/1024 bytes match <-- BYTE-IDENTICAL" over a file that is 830 KB short
-            # of the reference is the single most misleading thing this function could
-            # say, and it said it -- measured, on a truncated dump -- while exiting 0
-            # under a docstring offering the result as a gate for somebody's script.
-            agreed = False
-            print("[kline]   vs %-14s LENGTH MISMATCH: %d bytes against the reference's %d"
-                  % (name, len(data), len(ref)))
-            if not n:
-                print("[kline]      the file is EMPTY -- there is nothing to compare and "
-                      "nothing to fall back on")
-                continue
-            print("[kline]      comparing the %d bytes they have in common; a short file "
-                  "is not a copy of this ECU" % n)
-        diff = [i for i in range(n) if data[i] != ref[i]]
-        print("[kline]   vs %-14s %d/%d bytes match (%.4f%%)%s"
-              % (name, n - len(diff), n, 100.0 * (n - len(diff)) / n,
-                 "" if diff or len(data) != len(ref) else "   <-- BYTE-IDENTICAL"))
-        if diff:
-            agreed = False
-            print("[kline]      first differing offsets: %s"
-                  % ", ".join("0x%06X" % (0xC00000 + o) for o in diff[:6]))
-    return agreed
+
+def report_image(data, label):
+    digest, _ = report_image_checks(data, label)
+    return digest
+
+
+def compare_reference(data, addr=None):
+    """Compare whole files, or the requested address range inside the reference."""
+    if not data:
+        print("[kline] the input is EMPTY -- no image was verified")
+        return "empty_input"
+    if not current_session().reference:
+        print("[kline] no reference set (--reference or OPENM74_REFERENCE)")
+        return "not_requested"
+    ref = load_reference()
+    if ref is None:
+        return "unavailable"
+    if not ref:
+        print("[kline] the reference is EMPTY -- no image was verified")
+        return "unavailable"
+    if addr is not None:
+        off = addr - FLASH_BASE
+        if off < 0 or off + len(data) > len(ref):
+            print("[kline] the reference dump does not cover 0x%06X..0x%06X"
+                  % (addr, addr + len(data) - 1))
+            return "out_of_range"
+        ref = ref[off:off + len(data)]
+    reference_info = current_session().read_reference
+    if reference_info is not None:
+        reference_info["compared_bytes"] = len(ref)
+        reference_info["compared_sha256"] = (reference_info["sha256"]
+                                             if len(ref) == reference_info["bytes"]
+                                             else hashlib.sha256(ref).hexdigest().upper())
+    if len(data) != len(ref):
+        print("[kline] LENGTH MISMATCH: %d bytes against the reference's %d"
+              % (len(data), len(ref)))
+    n = min(len(data), len(ref))
+    matches = 0
+    first = []
+    for i, (actual, expected) in enumerate(zip(data, ref)):
+        if actual == expected:
+            matches += 1
+        elif len(first) < 6:
+            first.append(i)
+    same = len(data) == len(ref) and matches == n
+    print("[kline] vs the reference dump: %d/%d match%s"
+          % (matches, n, "  <-- BYTE-IDENTICAL" if same else ""))
+    if first:
+        base = FLASH_BASE if addr is None else addr
+        print("[kline] first differing addresses: %s"
+              % ", ".join("0x%06X" % (base + i) for i in first))
+    return "match" if same else "different"
+
+
+def compare_report(data, label="dump"):
+    """Report the image checksum and compare with the reference when configured."""
+    digest, checksum_ok = report_image_checks(data, label)
+    status = compare_reference(data)
+    ok = status in ("match", "not_requested")
+    checksum_status = {True: "match", False: "mismatch", None: "not_checked"}[checksum_ok]
+    comparison = {"match": "byte-identical", "different": "files differ",
+                  "not_requested": "no reference supplied",
+                  "empty_input": "input empty",
+                  "unavailable": "reference empty or unreadable"}[status]
+    print("[kline] Verify summary | input vs reference: %s | input ROM checksum: %s"
+          % (comparison, checksum_status.replace("_", " ").upper()))
+    event("result", what="verify", ok=ok, reference_status=status, path=label,
+          bytes=len(data), sha256=digest, rom_checksum_status=checksum_status)
+    return ok
 
 
 def rom_checksum_report(img, label, what="image", result=False):
@@ -1910,6 +1967,15 @@ def rom_checksum_report(img, label, what="image", result=False):
     a stale field and P0601 masked off, and calling those "will raise P0601" would be a
     confident false statement about a genuine factory file.  Returns the verdict."""
     from . import checksum
+    if (words := checksum.preproduction_stock_sum(img)) is not None:
+        stored, computed = words
+        detail = ("pre-production I414DA01: file offset 0x8BD58 stores 0x%04X, computed 0x%04X; "
+                  "this discrepancy is present in the factory reference" % words)
+        print("[kline] ROM checksum of %s %s: %s" % (what, os.path.basename(label), detail))
+        event("problem", kind="rom_checksum", scheme="i414da01-stock", detail=detail,
+              field=0x8BD58, stored=stored, computed=computed, p0601=None,
+              label=os.path.basename(label), result=result)
+        return False
     ok, field, detail, p0601 = checksum.status(img)
     name = os.path.basename(label)
     # `result`: the image is the ECU's own with this write laid over it, not a file -- so a
@@ -1961,7 +2027,7 @@ def report_result_checksum(args, whole, payload):
     result[off:off + len(payload)] = payload
     if args.flash:
         try:
-            if bytes(result) == open(args.flash, "rb").read():
+            if bytes(result) == flash_input(args.flash):
                 return              # identical to the file, which was reported already
         except OSError:
             pass
@@ -2028,6 +2094,91 @@ def test_pattern(n):
     return bytes((i ^ 0xA5) & 0xFF for i in range(n))
 
 
+def _write_synced(stream, data, mode=None):
+    if stream.write(data) != len(data):
+        raise OSError("short write while saving the capture")
+    stream.flush()
+    if mode is not None:
+        os.chmod(stream.name, mode & 0o777)
+    os.fsync(stream.fileno())
+
+
+def _same_file(left, right):
+    try:
+        return os.path.samefile(left, right)
+    except OSError:
+        a = os.path.normcase(os.path.realpath(left))
+        b = os.path.normcase(os.path.realpath(right))
+        # macOS volumes can fold case even though posixpath.normcase doesn't.
+        return a.casefold() == b.casefold() if sys.platform == "darwin" else a == b
+
+
+def save_recovery_copy(name, data):
+    """Preserve earlier backups even when two sessions have the same timestamp."""
+    stem, ext = os.path.splitext(name)
+    reference = current_session().reference
+    suffix = 0
+    while True:
+        candidate = name if not suffix else "%s_%d%s" % (stem, suffix, ext)
+        suffix += 1
+        # A numbered partial capture must not create its own missing reference.
+        if reference and _same_file(candidate, reference):
+            continue
+        try:
+            stream = open(candidate, "xb")
+            break
+        except FileExistsError:
+            continue
+    try:
+        with stream:
+            _write_synced(stream, data)
+    except BaseException:
+        os.unlink(candidate)
+        raise
+    return candidate
+
+
+def save_capture(path, data, what, *, keep_all=False):
+    """Publish a complete dump atomically, or keep each diagnostic/partial read separately."""
+    try:
+        if keep_all:
+            saved = save_recovery_copy(path, data)
+            if what == "read" and current_session().read_record_dir is not None:
+                current_session().read_capture_path = os.path.realpath(saved)
+            return saved
+        # A previous short read may already own path + ".part". Two processes may
+        # also choose the same output. Each needs its own file until replace succeeds.
+        # Follow a user-selected symlink, including when its target is in a
+        # different directory. Renaming over the link would disconnect it.
+        target = os.path.realpath(path)
+        try:
+            mode = os.stat(target).st_mode
+        except FileNotFoundError:
+            mode = None
+        if mode is not None:
+            if not stat.S_ISREG(mode):
+                raise OSError("the output is not a regular file")
+            if not os.access(target, os.W_OK):
+                raise PermissionError("the output is not writable")
+        stream = tempfile.NamedTemporaryFile(dir=os.path.dirname(target),
+                                             prefix=".openm74-", delete=False)
+        try:
+            with stream:
+                _write_synced(stream, data, mode)
+            os.replace(stream.name, target)
+            if what == "read" and current_session().read_record_dir is not None:
+                current_session().read_capture_path = target
+        except BaseException:
+            os.unlink(stream.name)
+            raise
+        return path
+    except OSError as e:
+        print("[kline] could not save %s: %s" % (path, e))
+        event("result", what=what, ok=False, reason="output_error", path=path,
+              wrote_nothing=True, message="could not save the capture: %s" % e)
+        return None
+
+
 def write_selftest(k, addr, sector=False, outdir="."):
     """Prove erase AND program on one page or one sector, then put it back as found.
 
@@ -2066,10 +2217,7 @@ def write_selftest(k, addr, sector=False, outdir="."):
                         "m74_selftest_%s_0x%06X_%s.bin"
                         % (what, addr, time.strftime("%Y-%m-%d_%H%M%S")))
     try:
-        with open(keep, "wb") as f:
-            f.write(before)
-            f.flush()
-            os.fsync(f.fileno())
+        keep = save_recovery_copy(keep, before)
         print("[kline]   the original %s saved to %s before anything is erased" % (what, keep))
     except OSError as e:
         print("[kline]   could NOT save the original to disk (%s) -- refusing to erase" % e)
@@ -2108,6 +2256,8 @@ def write_selftest(k, addr, sector=False, outdir="."):
                 return False
         return True
 
+    # Once the test-pattern erase starts, finish the restore and its read-back.
+    check_before_write("write-selftest")
     if not erase_and_check("[1/4]"):
         return False
 
@@ -2658,6 +2808,18 @@ def verify_against_ecu(k, addr, data, chunk=0x8000):
     return bad
 
 
+def flash_input(path):
+    """The GUI supplies the exact bytes approved in its review; CLI callers supply a path."""
+    reviewed = current_session().reviewed_flash
+    if reviewed is not None:
+        reviewed_path, image = reviewed
+        if path != reviewed_path:
+            raise ValueError("flash path differs from the reviewed input")
+        return image
+    with open(path, "rb") as f:
+        return f.read()
+
+
 def preflight_backup(k, outdir="."):
     """Read the WHOLE flash and save it before a single byte is erased.
 
@@ -2687,17 +2849,7 @@ def preflight_backup(k, outdir="."):
     print("[kline] backup verified: the ECU agrees with every byte we recorded")
 
     name = os.path.join(outdir, time.strftime("m74_backup_%Y-%m-%d_%H%M%S.bin"))
-    # Flushed and fsynced, not just written.  Everywhere else in this tool a file left to the
-    # interpreter's refcount is fine; here it is not.  This is the copy the whole write is
-    # predicated on -- the run refuses to start without it -- and the very next thing that
-    # happens is erasing the original.  The failure this guards against is not theoretical on
-    # this hardware either: docs/QUIRKS.md §8 records the USB stack hanging so hard the
-    # process cannot be killed, and a machine that dies there would take an unflushed 832 KB
-    # with it.  Two syscalls against losing the only copy is not a trade worth thinking about.
-    with open(name, "wb") as f:
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
+    name = save_recovery_copy(name, data)
     digest = hashlib.sha256(data).hexdigest().upper()
     print("[kline] backup saved: %s  (%d bytes, sha256 %s...)"
           % (name, len(data), digest[:16]))
@@ -2846,6 +2998,24 @@ def stop_requested():
     return current_session().stop.is_set()
 
 
+class _StoppedBeforeWrite(Exception):
+    """Cooperative stop at a boundary where no erase or program has started."""
+
+
+def check_before_write(operation):
+    if operation and stop_requested():
+        raise _StoppedBeforeWrite(operation)
+
+
+def report_resume_options():
+    record = current_session().record
+    if record:
+        print("[kline] Review the original backup and confirm the physical ECU before "
+              "continuing with --continue-job PATH --confirm-same-ecu. Job: " + record.path)
+    else:
+        print("[kline] Check the target and original backup before re-running with --resume.")
+
+
 def write_region(k, addr, data, resume=False, blank_check_each=False, retries=8):
     """Write `data` at `addr`, one 4 KB sector at a time, verifying every sector.
 
@@ -2908,6 +3078,20 @@ def write_region(k, addr, data, resume=False, blank_check_each=False, retries=8)
         event("progress", op="write", done=i + 1, total=total, unit="sectors",
               addr=sec, retries=k.retries_used, eta=int(eta), skipped=bool(skipped))
         return eta
+
+    def stopped(i, sec):
+        print("[kline] STOPPED at the operator's request after %d of %d sector(s)." % (i, total))
+        if done:
+            print("[kline] The image is PART-WRITTEN and every sector written was verified.")
+            report_resume_options()
+        else:
+            print("[kline] Nothing was erased or programmed.")
+        event("result", what="write", ok=False, written=done, skipped=skipped, addr=sec,
+              reason="operator_stop", interrupted=True, wrote_nothing=not done,
+              message=("stopped by the operator between sectors; the image is part-written"
+                       if done else "stopped by the operator before any erase or program"))
+        return False
+
     # What the write has observed about its own line since the last speed decision.
     watched = {"pages": 0, "resends": 0, "mark": k.retries_used}
     for i, sec in enumerate(range(first, first + total * SECTOR, SECTOR)):
@@ -2915,27 +3099,7 @@ def write_region(k, addr, data, resume=False, blank_check_each=False, retries=8)
         # what is ahead is untouched.  Stopping inside a sector would leave it erased with
         # the original gone.
         if stop_requested():
-            touched = bool(done)
-            print("[kline] STOPPED at the operator's request after %d of %d sector(s)."
-                  % (i, total))
-            if touched:
-                # Only when something really was written.  Stopping at i == 0 -- which the
-                # GUI reaches by closing during the pre-flight backup -- used to announce a
-                # part-written image over an ECU nothing had touched, and steer the user
-                # into an unnecessary restore.
-                print("[kline] The image is PART-WRITTEN and every sector written was "
-                      "verified.")
-                print("[kline] Power-cycle and re-run the same command with --resume to "
-                      "finish, or write the pre-flight backup to go back.")
-            else:
-                print("[kline] Nothing was erased or programmed: the stop landed before the "
-                      "first sector.")
-            event("result", what="write", ok=False, written=done, skipped=skipped,
-                  addr=sec, interrupted=True, wrote_nothing=not touched,
-                  message=("stopped by the operator between sectors; the image is "
-                           "part-written" if touched else
-                           "stopped by the operator before any sector was touched"))
-            return False
+            return stopped(i, sec)
         lo, hi = max(addr, sec), min(end, sec + SECTOR)
         partial = (lo != sec or hi != sec + SECTOR)
         cur = None
@@ -2971,6 +3135,17 @@ def write_region(k, addr, data, resume=False, blank_check_each=False, retries=8)
 
         # cheap snapshot so a failed erase can be told apart from an unwritable region
         was = k.mon_read(sec, PAGE)
+        # Stop requests can land during the merge/snapshot reads. This is the
+        # last safe boundary until this sector has been refilled and checked.
+        if stop_requested():
+            return stopped(i, sec)
+        if current_session().record:
+            current_session().record.before_erase(sec)
+            # Rechecking the recovery file and syncing the record can take time.
+            if stop_requested():
+                return stopped(i, sec)
+        if current_session().job is not None:
+            current_session().job.erase_requested = True
         st = k.mon_erase(sec, sector=True)
         if st != MON_OK:
             print("[kline]   sector 0x%06X: ERASE %s -- stopping"
@@ -3075,7 +3250,7 @@ def write_region(k, addr, data, resume=False, blank_check_each=False, retries=8)
             bad = [j for j in range(SECTOR) if back[j] != new[j]]
             print("[kline]   sector 0x%06X: VERIFY FAILED, %d bytes differ (first +0x%X)"
                   % (sec, len(bad), bad[0] if bad else 0))
-            print("[kline]   re-run the same command with --resume to continue from here")
+            report_resume_options()
             event("result", what="write", ok=False, written=done, addr=sec,
                   differing=len(bad), resumable=True,
                   message="sector 0x%06X did not verify; re-run with resume" % sec)
@@ -3134,7 +3309,7 @@ def report_boot_difference(args, whole):
     if not args.flash or len(whole) < BOOT_END - FLASH_BASE:
         return
     try:
-        img = open(args.flash, "rb").read()
+        img = flash_input(args.flash)
     except OSError:
         return
     n = BOOT_END - FLASH_BASE
@@ -3164,7 +3339,7 @@ def will_backup(args):
     return bool((m["backup"] or args.backup) and not args.no_backup)
 
 
-def run_monitor(k, args, payload, default_out):   # -> True if the job it did succeeded
+def run_monitor(k, args, payload):   # -> True if the job it did succeeded
     """Drive one monitor session.  The stage is already up and already knows, from its
     compiled-in segment mask, what this session is permitted to erase."""
     writing = bool(args.write or args.flash or args.write_selftest is not None)
@@ -3205,6 +3380,7 @@ def run_monitor(k, args, payload, default_out):   # -> True if the job it did su
                   message="the read self-test failed; nothing was written and nothing erased")
             return False
     if args.write:
+        check_before_write("write")
         m = MODES[args.mode]
         if will_backup(args):
             if args.resume:
@@ -3219,7 +3395,9 @@ def run_monitor(k, args, payload, default_out):   # -> True if the job it did su
                 print("[kline] If a previous write was interrupted, the copy of the "
                       "original is the earlier timestamped file, not this one.")
             try:
-                _, whole = preflight_backup(k, args.backup_dir)
+                backup_path, whole = preflight_backup(k, args.backup_dir)
+                if current_session().record:
+                    current_session().record.backup(backup_path, whole, flash_input(args.flash))
                 # --flash starts at BOOT_END and never touches the boot sector, so if the
                 # image carries a DIFFERENT one the result is a hybrid: this image's
                 # application under the ECU's existing loader.  That may be exactly right --
@@ -3230,11 +3408,12 @@ def run_monitor(k, args, payload, default_out):   # -> True if the job it did su
                 report_result_checksum(args, whole, payload)
             except IOError as e:
                 event("result", what="write", ok=False, wrote_nothing=True,
-                      message="the pre-flight backup failed: %s" % e)
+                      reason="backup_failed", message="the pre-flight backup failed: %s" % e)
                 sys.exit("[kline] pre-flight backup FAILED (%s) -- refusing to write. "
                          "A write with no recovery image is how ECUs die." % e)
         # the mode sets a floor; a link measured as lossy gets more retries than that
         retries = max(m["retries"], cal["retries"] or 0)
+        check_before_write("write")
         ok = write_region(k, args.addr, payload, resume=args.resume,
                           blank_check_each=m["blank_check"], retries=retries)
         if ok and m["final_verify"]:
@@ -3270,31 +3449,16 @@ def run_monitor(k, args, payload, default_out):   # -> True if the job it did su
     elif args.mon_read is not None:
         n = args.length or 256
         data = k.mon_read(args.mon_read, n, progress=(n > 4096))
-        outfile = args.out if args.out != default_out else None
+        outfile = args.out
         if outfile:
-            # Flushed and fsynced like every other file this tool produces that someone
-            # might rely on: --mon-read is how a region gets saved before it is touched.
-            with open(outfile, "wb") as f:
-                f.write(data)
-                f.flush()
-                os.fsync(f.fileno())
+            if save_capture(outfile, data, "read") is None:
+                return False
             print("[kline] read %d bytes from 0x%06X -> %s"
                   % (len(data), args.mon_read, outfile))
         else:
             print("[kline] 0x%06X: %s%s" % (args.mon_read, data[:64].hex(" "),
                                             " ..." if len(data) > 64 else ""))
-        ref = load_reference()
-        if ref is not None:
-            off = args.mon_read - FLASH_BASE
-            seg = ref[off:off + len(data)]
-            if len(seg) == len(data):
-                m = sum(1 for i in range(len(data)) if data[i] == seg[i])
-                print("[kline] vs the reference dump: %d/%d match%s"
-                      % (m, len(data), "  <-- IDENTICAL" if m == len(data) else ""))
-            else:
-                print("[kline] the reference dump does not cover 0x%06X..0x%06X, so there "
-                      "is nothing to compare against there"
-                      % (args.mon_read, args.mon_read + len(data) - 1))
+        reference_status = compare_reference(data, addr=args.mon_read)
         blank, _ = blank_check(data)
         if blank:
             print("[kline] the whole range reads as 0x00 = erased "
@@ -3303,7 +3467,8 @@ def run_monitor(k, args, payload, default_out):   # -> True if the job it did su
         # comparison is always true and the "check" it looked like was decoration.  The
         # read got here, so it succeeded; say so plainly rather than dressing it up.
         event("result", what="read", ok=True, addr=args.mon_read, bytes=len(data),
-              path=outfile, message="the requested range was read")
+              path=outfile, reference_status=reference_status,
+              message="the requested range was read")
         return True
     else:
         # --monitor IS the self-test.  Dropping its verdict meant "addressing is off, do
@@ -3362,20 +3527,80 @@ def main(argv=None, *, log=None, events=None, session=None):
                     stream.reconfigure(line_buffering=True)
                 except (AttributeError, OSError, ValueError):
                     pass                # queues and test streams need no reconfiguration
-            return exit_status(_main(argv))
+            try:
+                code = exit_status(_main(argv))
+            except RecordError as exc:
+                print("[kline] job record: %s" % exc)
+                event("result", what="write", ok=False, reason=exc.code,
+                      wrote_nothing=not (state.job and state.job.erase_requested), message=str(exc))
+                code = 1
+            except _StoppedBeforeWrite as stop:
+                print("[kline] STOPPED at the operator's request. "
+                      "Nothing was erased or programmed.")
+                event("result", what=stop.args[0], ok=False, interrupted=True,
+                      reason="operator_stop", wrote_nothing=True,
+                      message="stopped by the operator before any erase or program")
+                code = 1
+            except (SystemExit, Exception, KeyboardInterrupt) as exc:
+                code = exc.code if isinstance(exc, SystemExit) and isinstance(exc.code, int) else 1
+                if state.record and state.job.failed is None:
+                    event("result", what="write", ok=False, reason="session_error",
+                          message=str(exc) or type(exc).__name__,
+                          wrote_nothing=not state.job.erase_requested)
+                finish_job(state, code)
+                raise
+            return finish_job(state, code)
     finally:
-        _RUN_LOCK.release()
+        try:
+            if state.record:
+                state.record.close()
+        finally:
+            _RUN_LOCK.release()
+
+
+def finish_job(state, code):
+    if state.job is None:
+        return code
+    state.outcome = state.job.finish(code)
+    if state.record:
+        state.outcome["record_path"] = state.record_path
+        try:
+            state.record.finish(state.outcome)
+        except RecordError as exc:
+            state.outcome["record_error"] = exc.code
+            print("[kline] job record could not be finalized: %s" % exc)
+            event("problem", kind="job_record", reason=exc.code, message=str(exc))
+    result = state.job.read
+    if (state.read_record_dir is not None and state.read_capture_path and result
+            and result.get("sha256") and result.get("bytes", 0) > 0):
+        try:
+            state.read_record_path = read_record.save(
+                state.read_record_dir, state.read_capture_path, result, state.outcome,
+                state.read_limit, state.read_reference)
+            state.outcome["read_record_path"] = state.read_record_path
+            print("[kline] read record: " + state.read_record_path)
+            event("stage", stage="read-record", path=state.read_record_path)
+        except Exception as exc:
+            # Recording a saved file is auxiliary. Its failure cannot change the capture.
+            state.outcome["read_record_error"] = "record_io"
+            print("[kline] read record could not be saved: %s" % exc)
+            event("problem", kind="read_record", reason="record_io", message=str(exc))
+    print("[kline] " + headline(state.outcome, lang="en"))
+    if state.emit_summary:
+        event("summary", **state.outcome)
+    return state.outcome["exit_code"]
 
 
 def _main(argv=None):
     ap = SessionParser(description="XC2765X K-line BSL host (cross-platform)")
+    op = ap.add_mutually_exclusive_group()
     ap.add_argument("--port", default=None, help="serial device (auto-detect FTDI if omitted)")
     ap.add_argument("--mode", choices=("reliable", "fast"), default="reliable",
                     help="reliable (default): pre-flight backup, blank-check "
                          "after every erase, full read-back at the end. fast: about a "
                          "third quicker (measured: ~8 min against ~13 for a whole image), "
                          "per-sector verify only -- the backup is taken in both")
-    ap.add_argument("--flash", metavar="FILE",
+    op.add_argument("--flash", metavar="FILE",
                     help="ONE BUTTON: write a full 832KB image (backup, erase, program, "
                          "verify; boot sector untouched). Needs --yes")
     ap.add_argument("--fast-baud", type=int, default=0, metavar="BAUD",
@@ -3401,6 +3626,14 @@ def _main(argv=None):
                     help="pause after restoring power before the first byte goes out")
     ap.add_argument("--power-invert", action="store_true",
                     help="the switch is wired the other way round: asserted = OFF")
+    ap.add_argument("--continue-job", metavar="PATH",
+                    help="continue one incomplete full-image job after checking its evidence")
+    ap.add_argument("--confirm-same-ecu", action="store_true",
+                    help="confirm the physical ECU for --continue-job")
+    ap.add_argument("--read-record-dir", metavar="DIR",
+                    help="save a local record of a saved --oneshot capture in DIR")
+    ap.add_argument("--job-summary", action="store_true",
+                    help="append a job summary to JSON events for standard reads and writes")
     ap.add_argument("--progress", choices=("human", "json"), default="human",
                     help="json: one machine-readable event per line on stdout, human log to "
                          "stderr -- so a front end never has to parse prose to know how far "
@@ -3410,14 +3643,13 @@ def _main(argv=None):
                          "tool was built for.  Reading never needs this.")
     ap.add_argument("--no-calibrate", action="store_true",
                     help="skip the per-session link measurement and use fixed timeouts")
-    ap.add_argument("--linktest", type=int, nargs="?", const=150, default=0, metavar="N",
+    op.add_argument("--linktest", type=int, nargs="?", const=150, metavar="N",
                     help="measure K-line quality in BOTH directions and say what to fix; "
                          "writes nothing. Run this first when bringing up a new bench")
     ap.add_argument("--backup", action="store_true",
-                    help="force the pre-flight backup even in fast mode -- the single "
-                         "most valuable safety step, and cheap next to a write")
+                    help="request the pre-flight backup explicitly (the default in both modes)")
     ap.add_argument("--no-backup", action="store_true",
-                    help="skip the pre-flight backup in reliable mode (not advised)")
+                    help="skip the pre-flight backup in either mode (not advised)")
     # The backup must land somewhere writable, and the current directory is not always
     # that: a GUI bundle launched from a desktop starts with its working directory at the
     # filesystem root, where the write fails and the whole run is refused.  A terminal
@@ -3427,33 +3659,35 @@ def _main(argv=None):
                          "in the current directory)")
     ap.add_argument("--baud", type=int, default=None,
                     help="override the baud the mode would pick")
-    ap.add_argument("--scan-baud", action="store_true")
-    ap.add_argument("--tx-probe", action="store_true", help="confirm TBUF00 by streaming 0x55")
-    ap.add_argument("--flash-probe", action="store_true",
+    op.add_argument("--scan-baud", action="store_true")
+    op.add_argument("--tx-probe", action="store_true",
+                    help="confirm TBUF00 by streaming 0x55")
+    op.add_argument("--flash-probe", action="store_true",
                     help="read flash 0xC00000+ and compare to the reference dump")
-    ap.add_argument("--out", default="m74_flash_dump.bin", help="output file for --dump")
-    ap.add_argument("--stitch", action="store_true",
+    ap.add_argument("--out", help="destination for --stitch (default: m74_flash_dump.bin), "
+                    "--oneshot (default: m74_oneshot.bin), or --mon-read (default: print)")
+    op.add_argument("--stitch", action="store_true",
                     help="combine seg_C0..CC.bin (next to --out) into the full 832KB --out")
-    ap.add_argument("--oneshot", action="store_true",
+    op.add_argument("--oneshot", action="store_true",
                     help="2-stage ONE-SHOT dump: whole 832KB in a single pass, no power-cycling")
-    ap.add_argument("--limit", type=lambda s: int(s, 0), default=0,
+    ap.add_argument("--limit", type=lambda s: int(s, 0),
                     help="with --oneshot: stop after N bytes "
                          "(e.g. 8192 for a quick check; 0 = full)")
-    ap.add_argument("--verify", metavar="FILE",
+    op.add_argument("--verify", metavar="FILE",
                     help="offline: compare FILE against the reference dump")
     # --- flash monitor (stage2mon): the write path -------------------------
-    ap.add_argument("--monitor", action="store_true",
+    op.add_argument("--monitor", action="store_true",
                     help="start the flash monitor and run its READ-ONLY self-test")
-    ap.add_argument("--mon-read", type=lambda s: int(s, 0), default=None, metavar="ADDR",
+    op.add_argument("--mon-read", type=lambda s: int(s, 0), default=None, metavar="ADDR",
                     help="read --len bytes from ADDR through the monitor (read-only)")
-    ap.add_argument("--write-selftest", type=lambda s: int(s, 0), default=None, metavar="ADDR",
+    op.add_argument("--write-selftest", type=lambda s: int(s, 0), metavar="ADDR",
                     help="prove erase+program on ONE page with a test pattern, then "
                          "restore it (net zero change)")
-    ap.add_argument("--write", metavar="FILE",
+    op.add_argument("--write", metavar="FILE",
                     help="program FILE at --addr (sector read-merge-erase-program-verify)")
     ap.add_argument("--addr", type=lambda s: int(s, 0), default=None,
-                    help="flash address for --write / --mon-read")
-    ap.add_argument("--len", dest="length", type=lambda s: int(s, 0), default=0,
+                    help="flash address for --write")
+    ap.add_argument("--len", dest="length", type=lambda s: int(s, 0),
                     help="byte count for --mon-read, or a shorter slice of --write FILE")
     ap.add_argument("--resume", action="store_true",
                     help="with --write: read each sector first and skip the ones already "
@@ -3470,15 +3704,42 @@ def _main(argv=None):
                     help="required to actually erase/program -- without it writes are refused")
     ap.add_argument("--allow-boot", action="store_true",
                     help="permit writes below 0x%06X (the resident CAN bootloader)" % BOOT_END)
-    ap.add_argument("--echo-test", action="store_true",
+    op.add_argument("--echo-test", action="store_true",
                     help="diagnostic: is the U0C0 RX path working?")
-    ap.add_argument("--rearm-test", action="store_true",
+    op.add_argument("--rearm-test", action="store_true",
                     help="diagnostic: does a watchdog reset re-arm the BSL?")
-    ap.add_argument("--rx-read", action="store_true",
+    op.add_argument("--rx-read", action="store_true",
                     help="diagnostic: does the RBUF read return the correct byte?")
-    ap.add_argument("--diswdt", action="store_true",
+    op.add_argument("--diswdt", action="store_true",
                     help="diagnostic: can DISWDT disable the watchdog?")
     args = ap.parse_args(argv)
+    if args.continue_job and (not args.flash or not args.yes or not will_backup(args)):
+        ap.error("--continue-job requires --flash, --yes and a full backup")
+    if args.confirm_same_ecu and not args.continue_job:
+        ap.error("--confirm-same-ecu requires --continue-job")
+    if args.continue_job:
+        args.resume = True
+    if args.addr is not None and not args.write:
+        ap.error("--addr requires --write")
+    if args.image and not args.write:
+        ap.error("--image requires --write")
+    if args.length is not None and not (args.write or args.mon_read is not None):
+        ap.error("--len requires --write or --mon-read")
+    if args.linktest is not None and args.linktest <= 0:
+        ap.error("--linktest needs a positive number of rounds")
+    if args.length is not None and args.length <= 0:
+        ap.error("--len must be positive")
+    if args.mon_read is not None:
+        end = args.mon_read + (args.length or 256)
+        if args.mon_read < 0 or end > 1 << 24:
+            ap.error("--mon-read range must fit the monitor's 24-bit address space")
+    if args.read_record_dir is not None and not args.oneshot:
+        ap.error("--read-record-dir requires --oneshot")
+    if args.limit is not None:
+        if not args.oneshot:
+            ap.error("--limit requires --oneshot")
+        if not 0 <= args.limit <= FLASH_SIZE:
+            ap.error("--limit must be between 0 and %d bytes" % FLASH_SIZE)
 
     state = current_session()
     if args.progress == "json":
@@ -3491,6 +3752,13 @@ def _main(argv=None):
         if state.log is None:
             state.log = sys.stdout
 
+    state.read_record_dir = args.read_record_dir
+    state.read_limit = args.limit
+    state.emit_summary = args.job_summary
+    if args.flash or args.write:
+        state.job = JobEvidence("write", args.mode, tracks_erase=True)
+    elif args.oneshot or args.mon_read is not None:
+        state.job = JobEvidence("read", args.mode)
     if args.reference:
         state.reference = args.reference
 
@@ -3500,20 +3768,40 @@ def _main(argv=None):
     if args.settle is not None:
         state.settle = args.settle / 1000.0
 
+    if state.reference and (args.oneshot or args.mon_read is not None):
+        output = (args.out or "m74_oneshot.bin") if args.oneshot else args.out
+        if output and _same_file(output, state.reference):
+            print("[kline] the output is the reference dump; choose a different output file")
+            event("result", what="read", ok=False, reason="output_is_reference",
+                  path=output, message="the output is also the comparison reference")
+            return False
+
     if args.verify:                                    # no serial port needed
         # The exit status matters most on THIS path: --verify exists to be a gate in
         # somebody's script, and a gate that exits 0 whatever it finds is not a gate.
-        with open(args.verify, "rb") as f:
-            data = f.read()
-        return compare_report(data, os.path.basename(args.verify))
+        try:
+            data = read_image_file(args.verify)
+        except OSError as e:
+            print("[kline] could not read %s: %s" % (args.verify, e))
+            event("result", what="verify", ok=False, path=args.verify, reason="input_error",
+                  rom_checksum_status="not_checked", message=str(e))
+            return False
+        return compare_report(data, args.verify)
 
     if args.stitch:                                    # no serial port needed
+        args.out = args.out or "m74_flash_dump.bin"
         d = os.path.dirname(os.path.abspath(args.out))
         full = bytearray(); ok = True
         for seg in range(SEG_LO, SEG_HI + 1):
             fn = os.path.join(d, "seg_%02X.bin" % seg)
             try:
-                data = open(fn, "rb").read()
+                with open(fn, "rb") as f:
+                    if os.path.exists(args.out) and os.path.samefile(fn, args.out):
+                        print("[kline] --out is input segment %s; choose a different output" % fn)
+                        event("result", what="stitch", ok=False, reason="input_is_output",
+                              path=args.out, message="the output is also an input segment")
+                        return False
+                    data = f.read()
             except FileNotFoundError:
                 print("[kline] MISSING %s -> dump it first" % fn); ok = False; data = b""
             if len(data) != 65536:
@@ -3525,8 +3813,7 @@ def _main(argv=None):
             # shifts down by 64 KB and the result is a plausible-looking file that is
             # wrong everywhere after the gap.  Writing it destroyed whatever was at
             # --out -- and the most likely thing there is the user's previous COMPLETE
-            # dump, which is exactly the file they would reach for next.  --oneshot was
-            # hardened against this with a .part file and a rename; this was not.
+            # dump. Only publish a stitched image after checking its complete length.
             print("[kline] stitched image is INCOMPLETE (%d of %d bytes) -- NOT writing "
                   "%s" % (len(full), FLASH_SIZE, args.out))
             print("[kline] a gap shifts every later segment down, so the file would be "
@@ -3534,17 +3821,61 @@ def _main(argv=None):
             event("result", what="stitch", ok=False, bytes=len(full), path=args.out,
                   message="segments are missing; no file was written")
             return False
-        tmp = args.out + ".part"
-        with open(tmp, "wb") as f:
-            f.write(bytes(full))
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, args.out)
+        if save_capture(args.out, full, "stitch") is None:
+            return False
         print("[kline] stitched %d bytes -> %s  [COMPLETE]" % (len(full), args.out))
         event("result", what="stitch", ok=True, bytes=len(full), path=args.out,
               message="every segment was present and the image is full length")
         return True
 
+    write_operation = ("write-selftest" if args.write_selftest is not None else
+                       "write" if args.write or args.flash else None)
+    check_before_write(write_operation)
+    if args.flash and args.yes:
+        if state.reviewed_record and not args.continue_job:
+            raise RecordError("record_changed", "The reviewed job was not selected.")
+        if args.continue_job and not args.confirm_same_ecu:
+            raise RecordError("confirmation_required", "Confirm the physical ECU explicitly.")
+        if args.resume and not args.continue_job:
+            if list_records(args.backup_dir):
+                raise RecordError("record_required", "Select the job with --continue-job.")
+            print("[kline] legacy --resume without a record: original target, backup and "
+                  "input cannot be checked against an earlier attempt")
+    # Training files can be copied or renamed independently of their record.
+    # Guard the exact bytes consumed below, including raw writes and unbacked jobs.
+    if args.write:
+        try:
+            if not os.path.isfile(args.write):
+                raise ValueError("expected a regular file")
+            with open(args.write, "rb") as stream:
+                blobf = stream.read()
+        except (OSError, ValueError) as exc:
+            sys.exit("[kline] cannot read %s: %s" % (args.write, exc))
+        if is_trial_image(blobf):
+            raise RecordError("trial_only", "Training data cannot be written to an ECU.")
+    if args.flash:
+        try:
+            img = (flash_input(args.flash) if state.reviewed_flash is not None
+                   else read_regular(args.flash, FLASH_SIZE))
+        except (OSError, ValueError) as exc:
+            if args.continue_job:
+                raise RecordError("image_changed", str(exc)) from exc
+            sys.exit("[kline] could not read the full flash image: %s" % exc)
+        if is_trial_image(img):
+            raise RecordError("trial_only", "Training data cannot be written to an ECU.")
+        if len(img) != FLASH_SIZE:
+            if args.continue_job:
+                raise RecordError("image_changed", "The image length changed.")
+            sys.exit("[kline] --flash wants a full %d-byte image; %s is %d bytes"
+                     % (FLASH_SIZE, args.flash, len(img)))
+        if state.reviewed_flash is None:
+            state.reviewed_flash = (args.flash, img)
+        if args.yes and will_backup(args):
+            state.record = RecordWriter.start(args.backup_dir, args.flash, img, args.mode,
+                                              args.continue_job, state.reviewed_record)
+            state.record_path = state.record.path
+            print("[kline] job record: " + state.record_path)
+            event("stage", stage="job-record", path=state.record_path)
     port = find_port(args.port)
 
     if args.scan_baud:
@@ -3559,8 +3890,7 @@ def _main(argv=None):
     # Ctrl-C should ask a write to stop at a sector boundary, not raise between an erase
     # and the programming that refills it.  Installed before the port opens so there is no
     # window where the old behaviour applies.
-    prev_sigint = stop_on_sigint(bool(args.write or args.flash
-                                      or args.write_selftest is not None))
+    prev_sigint = stop_on_sigint(bool(write_operation))
     try:
         try:
             k.open()
@@ -3581,11 +3911,13 @@ def _main(argv=None):
             return 1
         # Before the handshake, because the point of it is to give the ROM loader the
         # power-on reset it insists on -- and the autobaud then measures our first byte.
+        check_before_write(write_operation)
         if args.power_line != "none":
             k.power_cycle(args.power_line, args.power_off_ms, args.power_settle_ms,
                           args.power_invert, args.power_port)
             event("stage", stage="power-cycled", line=args.power_line,
                   port=args.power_port or port)
+        check_before_write(write_operation)
         if not k.handshake():
             print("[kline] no 0xD5 -> power-cycle the ECU (A4/B2 asserted) and retry")
             event("result", what="handshake", ok=False,
@@ -3610,10 +3942,9 @@ def _main(argv=None):
             buf = k.capture(FLASH_PROBE, 3.0)
             body = buf[32:] if len(buf) > 32 else buf     # drop the echoed stub
             cap = os.path.join(args.backup_dir or ".", "flashprobe_capture.bin")
-            with open(cap, "wb") as f:
-                f.write(buf)
-                f.flush()
-                os.fsync(f.fileno())
+            cap = save_capture(cap, buf, "flash-probe", keep_all=True)
+            if cap is None:
+                return False
             print("[kline] captured %d bytes (after echo %d) -> %s"
                   % (len(buf), len(body), cap))
             print("[kline] flash bytes: %s" % body[:64].hex(" "))
@@ -3648,7 +3979,7 @@ def _main(argv=None):
         elif args.oneshot:
             want = args.limit or FLASH_SIZE
             # never clobber the reference dump by accident: own default filename
-            outfile = args.out if args.out != ap.get_default("out") else "m74_oneshot.bin"
+            outfile = args.out or "m74_oneshot.bin"
             delay = pacing_delay(args.baud)
             rate = 610.0 * args.baud / BASE_BAUD    # measured 610 B/s @9600, scales with baud
             print("[kline] ONE-SHOT dump: stage-1 (32B receiver) + stage-2 (2KB, pacing 0x%04X)"
@@ -3663,8 +3994,10 @@ def _main(argv=None):
                 print("[kline] no 0xA5 sync run -> stage-1 did not hand off to stage-2;")
                 print("[kline] bytes at the nominal offset: %s"
                       % buf[ONESHOT_ECHO:ONESHOT_ECHO + 32].hex(" "))
-                raw = os.path.join(args.backup_dir or ".", "oneshot_raw.bin")
-                open(raw, "wb").write(buf)
+                raw = os.path.join(args.backup_dir or ".", os.path.basename(outfile) + ".raw")
+                raw = save_capture(raw, buf, "read", keep_all=True)
+                if raw is None:
+                    return False
                 print("[kline] raw capture saved to %s for analysis" % raw)
                 print("[kline] NO DUMP WAS PRODUCED. Power-cycle and run the same command "
                       "again.")
@@ -3678,43 +4011,35 @@ def _main(argv=None):
                 return False
             else:
                 body = body[:want]
-                # Written under a temporary name and moved into place only once the length
-                # is right.  Writing straight to the chosen file destroyed whatever was
-                # there the moment a stream stalled -- and the name the GUI offers by
-                # default is the same every time, so the file most likely to be sitting
-                # there is the user's previous, complete dump.
-                tmp = outfile + ".part"
-                with open(tmp, "wb") as f:
-                    f.write(body)
-                    f.flush()
-                    os.fsync(f.fileno())
                 if len(body) == want:
-                    # os.replace, not remove-then-rename.  Between those two calls the
-                    # user's previous complete dump does not exist at all, and if the
-                    # rename then fails they have neither file.  replace() is atomic on
-                    # POSIX and on Windows and needs no unlink first.
-                    os.replace(tmp, outfile)
+                    if save_capture(outfile, body, "read") is None:
+                        return False
                     print("[kline] wrote %d bytes -> %s" % (len(body), outfile))
                 else:
-                    outfile = tmp
+                    part = save_capture(outfile + ".part", body, "read", keep_all=True)
+                    if part is None:
+                        return False
                     print("[kline] short read kept as %s; %s was left untouched"
-                          % (tmp, args.out))
-                compare_report(body, outfile)
-                import hashlib
-                digest = hashlib.sha256(body).hexdigest().upper()
+                          % (part, outfile))
+                    outfile = part
+                digest = report_image(body, outfile)
+                reference_status = compare_reference(body, addr=FLASH_BASE if args.limit else None)
                 if len(body) == FLASH_SIZE:
                     print("[kline] *** ONE-SHOT 832KB DUMP COMPLETE -- no power-cycling needed ***")
                     event("result", what="read", ok=True, bytes=len(body), path=outfile,
-                          sha256=digest, message="the whole image was read in one pass")
+                          reference_status=reference_status, sha256=digest,
+                          message="the whole image was read in one pass")
                 elif len(body) < want:
                     print("[kline] SHORT by %d bytes -> the stream stalled; retry"
                           % (want - len(body)))
                     event("result", what="read", ok=False, bytes=len(body), path=outfile,
-                          sha256=digest, short_by=want - len(body),
+                          reference_status=reference_status, sha256=digest,
+                          short_by=want - len(body),
                           message="the stream stalled and the dump is incomplete")
                 else:
                     event("result", what="read", ok=True, bytes=len(body), path=outfile,
-                          sha256=digest, message="requested range read")
+                          reference_status=reference_status, sha256=digest,
+                          message="requested range read")
                 # The shell gets the same verdict the event stream does.  Every branch that
                 # can print a failure used to fall off the end of _main() and exit 0, so
                 # `openm74 --oneshot --out backup.bin && openm74 --flash new.bin --yes`
@@ -3723,7 +4048,6 @@ def _main(argv=None):
         elif args.monitor or args.mon_read is not None or args.write_selftest is not None\
                 or args.write or args.linktest or args.flash:
             delay = pacing_delay(args.baud)
-            default_out = ap.get_default("out")
             payload = b""
             if check_monitor_blob() is False:
                 print("[kline] WARNING: embedded monitor != the shipped stage2mon.bin "
@@ -3732,7 +4056,7 @@ def _main(argv=None):
             # --flash is the one-button form: a whole image, at the only address it can
             # go, with the boot sector left alone.  Everything else is the toolkit.
             if args.flash:
-                img = open(args.flash, "rb").read()
+                img = flash_input(args.flash)
                 if len(img) != FLASH_SIZE:
                     sys.exit("[kline] --flash wants a full %d-byte image; %s is %d bytes"
                              % (FLASH_SIZE, args.flash, len(img)))
@@ -3748,17 +4072,6 @@ def _main(argv=None):
                           field=None, p0601=None, result=True,
                           detail="not checked: no pre-flight backup to compare the boot "
                                  "sector against")
-                # --flash is the WHOLE image at the ONE address it can go.  Silently
-                # overriding a typed --addr/--len/--image would erase 206 sectors for
-                # someone who asked for one -- the same silent cap that --write was just
-                # taught to refuse, left open on the button people reach for first.
-                ignored = [n for n, v in (("--addr", args.addr), ("--len", args.length),
-                                          ("--image", args.image)) if v]
-                if ignored:
-                    sys.exit("[kline] --flash writes the whole image to 0x%06X and takes no "
-                             "%s.  Use --write for a partial write; --flash would have "
-                             "erased everything above the boot sector."
-                             % (BOOT_END, " or ".join(ignored)))
                 args.write, args.addr = args.flash, BOOT_END
                 payload = img[BOOT_END - FLASH_BASE:]
                 segmask = segmask_for(args.addr, len(payload), args.allow_boot)
@@ -3771,7 +4084,6 @@ def _main(argv=None):
             elif args.write:
                 if args.addr is None:
                     sys.exit("[kline] --write needs --addr")
-                blobf = open(args.write, "rb").read()
                 if args.image:
                     off = args.addr - FLASH_BASE
                     if off < 0 or off >= len(blobf):
@@ -3815,6 +4127,7 @@ def _main(argv=None):
             if segmask and not args.yes:
                 sys.exit("[kline] this would ERASE flash -- re-run with --yes once you "
                          "have a backup you trust")
+            check_before_write(write_operation)
             ok, note = k.start_monitor(segmask, delay)
             print("[kline] handoff: %s" % note)
             # The oneshot path announced its handoff and this one did not, so a front end
@@ -3839,7 +4152,7 @@ def _main(argv=None):
                       message="the 2 KB stage did not arrive; nothing was written or erased")
                 return 1
             try:
-                ok = run_monitor(k, args, payload, default_out)
+                ok = run_monitor(k, args, payload)
                 print("[kline] link quality: %d retry/resync event(s) this session "
                       "(settle %d ms)" % (k.retries_used, int(current_session().settle * 1000)))
                 if ok is False:
@@ -3983,9 +4296,8 @@ def _main(argv=None):
         # mid-transfer with nothing said.  Two things matter here.  What the ECU is: still
         # in the monitor, possibly counting payload bytes that will now never arrive -- so
         # feed it filler and let it fail that page's checksum, which is how it stops
-        # counting without anything reaching flash.  And what the user has: a partly
-        # written image and a backup, and the right next command is --resume, which reads
-        # every sector and rewrites only the wrong ones.
+        # counting without anything reaching flash. Recovery depends on whether
+        # the write has a job record and whether an erase was requested.
         print()
         print("[kline] INTERRUPTED.  Letting the ECU finish what it was doing and closing "
               "the port cleanly -- do not unplug anything yet.")
@@ -4000,10 +4312,11 @@ def _main(argv=None):
                 k._resync("interrupt")
             except BaseException:
                 pass            # including a second Ctrl-C; close() drains and resets anyway
-        print("[kline] If a write was under way the image is PART-WRITTEN.  Power-cycle "
-              "and re-run the same command with --resume: it reads every sector and")
-        print("[kline] rewrites only the ones that are wrong.  The pre-flight backup is "
-              "the file to go back to if you would rather start over.")
+        if state.job and state.job.erase_requested:
+            print("[kline] The image may be PART-WRITTEN.")
+            report_resume_options()
+        elif args.write_selftest is not None:
+            print("[kline] If the test started, check the saved original before recovery.")
         # `what` follows the operation, not the handler's location.  This clause covers
         # every branch of _main(), including read-only ones whose stage carries a segment
         # mask of zero and physically cannot erase -- telling a front end that THOSE may

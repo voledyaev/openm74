@@ -10,8 +10,9 @@ programming can only turn bits ON, so a forgotten erase shows up as corruption h
 instead of on the bench.
 """
 import sys, os, io, json, tempfile
+from unittest.mock import patch
 
-from openm74 import klinebsl as K
+from openm74 import job_record, klinebsl as K
 
 TMP = tempfile.mkdtemp(prefix="m74mon")     # scratch for the patch files we write
 
@@ -919,6 +920,8 @@ def run_json(argv, image=REF):
 
 ev, human, ecu, _ = run_json(["--write", PATCH1, "--addr", "0xCC5040", "--yes",
                               "--mode", "fast"])
+check("existing JSON consumers keep the phase result as their last event",
+      ev[-1]["event"] == "result" and not any(e["event"] == "summary" for e in ev))
 check("stdout is pure JSON, one object per line", bool(ev), "%d event(s)" % len(ev))
 check("the human log went to stderr instead", "[kline]" in human)
 check("no prose leaked onto the machine stream",
@@ -953,8 +956,12 @@ check("and names the sector it stopped on",
 # and the other outcome, which must NOT look like a failure to a front end
 FakeECU = Holed
 ev, human, ecu, code = run_json(["--write", PATCH2, "--addr", "0xCC6000", "--yes",
-                                 "--mode", "fast"])
+                                 "--mode", "fast", "--job-summary"])
 FakeECU = _real
+check("fast outcome records checksum mode, exception count and the same human headline",
+      ev[-1]["event"] == "summary" and ev[-1]["verification"] == "sector_checksum"
+      and ev[-1]["unmapped_regions"] == 1 and ev[-1]["exit_code"] == code
+      and K.headline(ev[-1], lang="en") in human)
 res = [e for e in ev if e["event"] == "result"]
 probs = [e for e in ev if e["event"] == "problem" and e.get("kind") == "unmapped"]
 check("a region with no memory is reported as a problem, not a failure",
@@ -970,10 +977,16 @@ check("exit status stays zero, because nothing failed", code == 0)
 # differ" about the same sector: two halves of one run contradicting each other.
 FakeECU = Holed
 ev, human, ecu, code = run_json(["--write", PATCH2, "--addr", "0xCC6000", "--yes",
-                                 "--mode", "reliable"])
+                                 "--mode", "reliable", "--job-summary"])
 FakeECU = _real
 res = [e for e in ev if e["event"] == "result"]
 verify = [r for r in res if r.get("what") == "verify"]
+summary = ev[-1]
+check("the shared reliable outcome counts excluded bytes once and names the method",
+      summary["event"] == "summary" and summary["status"] == "write_complete"
+      and summary["verification"] == "final_byte_readback" and summary["exit_code"] == code
+      and summary["unplaced_bytes"] == verify[0]["unmapped_image_bytes"]
+      and summary["backup"]["sha256"] and K.headline(summary, lang="en") in human)
 check("the final read-back agrees with the write about unmapped memory",
       verify and all(r.get("ok") for r in verify), repr(verify[:1]))
 check("no half of the run contradicts the other", all(r.get("ok") for r in res) and code == 0,
@@ -1274,11 +1287,107 @@ FakeECU = _real
 K.clear_stop()
 check("a stop request ends the write", "STOPPED at the operator's request" in out)
 check("and it says the image is part-written", "PART-WRITTEN" in out)
-check("and points at --resume", "--resume" in out)
+check("recorded writes point to the job instead of rejected legacy resume",
+      "--continue-job" in out and "--confirm-same-ecu" in out and "--resume" not in out)
 check("the shell is told it did not finish", code != 0)
 check("it stopped at a sector boundary, not inside one",
       ecu.pending is None or ecu.state == "cmd")
 check("and a later run is not poisoned by the stale flag", not K.stop_requested())
+
+# Before the destructive part, stop as soon as the original has been saved.
+save_original = K.save_recovery_copy
+
+
+def stop_after_save(name, data):
+    path = save_original(name, data)
+    K.request_stop()
+    return path
+
+
+with patch.object(K, "save_recovery_copy", stop_after_save):
+    for operation in (["--write-selftest", "0xCC6000"],
+                      ["--write", PATCH1, "--addr", "0xCC5040"]):
+        ev, _, ecu, code = run_json(operation + ["--yes", "--no-calibrate", "--job-summary"])
+        if operation[0] == "--write":
+            check("a cancellation before the first erase retains the verified backup",
+                  ev[-1]["event"] == "summary" and ev[-1]["status"] == "write_refused"
+                  and not ev[-1]["erase_requested"] and ev[-1]["backup"]["sha256"])
+        results = [e for e in ev if e["event"] == "result"]
+        check("cancel after backup leaves flash untouched: " + operation[0],
+              code == 1 and bytes(ecu.flash) == REF and len(results) == 1
+              and results[0].get("reason") == "operator_stop" and results[0].get("wrote_nothing")
+              and all(cmd not in (K.CMD_ERASE_PAGE, K.CMD_ERASE_SECTOR, K.CMD_PROG)
+                      for cmd, _, _, _ in ecu.log))
+
+
+real_before_erase = job_record.RecordWriter.before_erase
+
+
+def stop_during_record_sync(writer, addr):
+    real_before_erase(writer, addr)
+    K.request_stop()
+
+
+def lose_backup_before_erase(writer, addr):
+    os.unlink(writer.data["original_backup"]["path"])
+    real_before_erase(writer, addr)
+
+
+for before_erase, reason in ((stop_during_record_sync, "operator_stop"),
+                             (lose_backup_before_erase, "backup_unavailable")):
+    with patch.object(job_record.RecordWriter, "before_erase", before_erase):
+        ev, _, ecu, code = run_json(["--flash", IMG, "--yes", "--mode", "fast",
+                                     "--backup-dir", tempfile.mkdtemp(dir=TMP), "--job-summary"])
+    check("last file check before erase: " + reason,
+          code == 1 and ev[-1]["status"] == "write_refused"
+          and ev[-1]["failure"]["reason"] == reason and not ev[-1]["erase_requested"]
+          and all(cmd not in (K.CMD_ERASE_SECTOR, K.CMD_PROG) for cmd, _, _, _ in ecu.log))
+
+
+class StopOnMergeSnapshot(_real):
+    def execute(self, cmd, off_, seg, cnt):
+        super().execute(cmd, off_, seg, cnt)
+        if cmd == K.CMD_READ and (seg << 16 | off_) == 0xCC5000 and cnt == K.PAGE:
+            K.request_stop()
+
+
+FakeECU = StopOnMergeSnapshot
+ev, _, ecu, code = run_json(["--write", PATCH1, "--addr", "0xCC5040", "--yes",
+                             "--no-backup", "--no-calibrate"])
+FakeECU = _real
+check("a stop during the pre-erase snapshot prevents the erase",
+      code == 1 and ev[-1].get("wrote_nothing") and ev[-1].get("reason") == "operator_stop"
+      and bytes(ecu.flash) == REF and all(cmd != K.CMD_ERASE_SECTOR for cmd, _, _, _ in ecu.log))
+
+
+class StopOnSelftestErase(_real):
+    def execute(self, cmd, off_, seg, cnt):
+        super().execute(cmd, off_, seg, cnt)
+        if cmd == K.CMD_ERASE_PAGE:
+            K.request_stop()
+
+
+FakeECU = StopOnSelftestErase
+ev, _, ecu, code = run_json(["--write-selftest", "0xCC6000", "--yes", "--no-calibrate"])
+FakeECU = _real
+check("stop after self-test erase lets the pattern and full original restoration finish",
+      code == 0 and bytes(ecu.flash) == REF and ev[-1].get("ok")
+      and sum(cmd == K.CMD_ERASE_PAGE for cmd, _, _, _ in ecu.log) == 2)
+
+real_event = K.event
+
+
+def stop_after_write_result(kind, /, **fields):
+    real_event(kind, **fields)
+    if kind == "result" and fields.get("what") == "write" and fields.get("ok"):
+        K.request_stop()
+
+
+with patch.object(K, "event", stop_after_write_result):
+    ev, _, _, code = run_json(["--write", PATCH1, "--addr", "0xCC5040", "--yes", "--no-calibrate"])
+check("stop after the final sector still completes the requested final verification",
+      code == 0 and [(e["what"], e["ok"]) for e in ev if e["event"] == "result"]
+      == [("write", True), ("verify", True)])
 
 # A REAL SIGINT, delivered while a sector is being programmed.  Both READMEs promise that
 # Ctrl-C stops at a sector boundary; before the handler existed that was false -- the
@@ -1307,8 +1416,10 @@ class SigintMidSector(_real):
             _signal.raise_signal(_signal.SIGINT)
 
 
+record_dir = tempfile.mkdtemp(dir=TMP)
+job_args = ["--flash", IMG, "--yes", "--mode", "fast", "--backup-dir", record_dir]
 FakeECU = SigintMidSector
-out, ecu, code = run(["--flash", IMG, "--yes", "--mode", "fast"])
+out, ecu, code = run(job_args)
 FakeECU = _real
 K.clear_stop()
 check("Ctrl-C is taken as a request to stop, not raised where it lands",
@@ -1320,6 +1431,60 @@ check("no sector was left erased and only part written",
       all(sum(1 for b in ecu.flash[a - K.FLASH_BASE:a - K.FLASH_BASE + K.SECTOR] if b) > 0
           for a in {addr & ~(K.SECTOR - 1)
                     for c, addr, _, _ in ecu.log if c == K.CMD_ERASE_SECTOR}))
+
+# Re-open from disk as a new process would. Only the original flash and the
+# partly written flash of this simulated unit survive between these sessions.
+card_path, card = job_record.list_records(record_dir)[0]
+original = card["original_backup"]
+partial = bytes(ecu.flash)
+check("interruption preserves verified original, stage and checked sector",
+      card["status"] == "interrupted" and card["attempts"][0]["last_checked_sector"] is not None
+      and original["sha256"] == job_record.digest(REF) and card["identity"]["modules"])
+resume_args = job_args + ["--continue-job", card_path, "--confirm-same-ecu", "--job-summary"]
+
+
+def expect_refusal(args, initial, reason):
+    events, _, target, rc = run_json(args, image=initial)
+    last = events[-1]
+    check("continuation refuses %s before any erase or program" % reason,
+          rc == 1 and last.get("failure", {}).get("reason") == reason
+          and bytes(target.flash) == initial
+          and not any(c in (K.CMD_ERASE_SECTOR, K.CMD_ERASE_PAGE, K.CMD_PROG)
+                      for c, _, _, _ in target.log))
+
+
+expect_refusal(job_args + ["--resume", "--job-summary"], partial, "record_required")
+expect_refusal(job_args + ["--continue-job", card_path, "--job-summary"], partial,
+               "confirmation_required")
+with open(IMG, "rb") as f:
+    intended = f.read()
+with open(IMG, "wb") as f:
+    f.write(intended[:-1] + bytes([intended[-1] ^ 1]))
+expect_refusal(resume_args, partial, "image_changed")
+with open(IMG, "wb") as f:
+    f.write(intended)
+os.rename(original["path"], original["path"] + ".hidden")
+expect_refusal(resume_args, partial, "backup_unavailable")
+os.rename(original["path"] + ".hidden", original["path"])
+with open(original["path"], "r+b") as f:
+    f.write(bytes([REF[0] ^ 1]))
+expect_refusal(resume_args, partial, "backup_changed")
+with open(original["path"], "r+b") as f:
+    f.write(REF[:1])
+with patch.object(FakeECU, "IDCHIP", 0x3805):
+    expect_refusal(resume_args, partial, "target_changed")
+other_target = partial[:81] + bytes([partial[81] ^ 1]) + partial[82:]
+expect_refusal(resume_args, other_target, "target_changed")
+ev, _, resumed, rc = run_json(resume_args, image=partial)
+final_card = job_record.load_record(card_path)
+attempt = final_card["attempts"][-1]
+check("confirmed continuation completes with separate original and later snapshots",
+      rc == 0 and ev[-1]["ok"] and final_card["status"] == "complete"
+      and final_card["original_backup"] == original
+      and attempt["backup"]["path"] != original["path"]
+      and attempt["backup"]["sha256"] == job_record.digest(partial)
+      and attempt["outcome"]["skipped"] > 0)
+expect_refusal(resume_args, bytes(resumed.flash), "record_complete")
 
 # Every command that can pass or fail must emit a result: the published contract is
 # "succeeded iff at least one result arrived and none said ok:false", so a command that
@@ -1362,6 +1527,43 @@ out, _, rc = run(["--stitch", "--out", STITCH])
 check("--stitch refuses to write an incomplete image", rc != 0 and "NOT writing" in out)
 check("and the good file that was already there survives",
       open(STITCH, "rb").read() == REF)
+
+# Exercise the streaming stage through FakeSerial, including a stalled capture.
+class StreamingECU(_real):
+    capture_length = K.FLASH_SIZE
+
+    def pump(self):
+        if self.state == "stage2" and len(self.buf) == K.STAGE2_LEN:
+            self.buf.clear()
+            self.out.extend(bytes([K.SYNC]) * K.PREAMBLE_LEN)
+            self.out.extend(self.flash[:self.capture_length])
+            self.state = "streamed"
+            return
+        super().pump()
+
+
+read_dir = tempfile.mkdtemp(dir=TMP)
+saved_dump = os.path.join(read_dir, "capture.bin")
+FakeECU = StreamingECU
+try:
+    for limit, available, expected in ((None, K.FLASH_SIZE, "full"), (24, 24, "limited"),
+                                       (24, 17, "partial")):
+        StreamingECU.capture_length = available
+        args = ["--oneshot", "--out", saved_dump, "--read-record-dir", read_dir, "--job-summary"]
+        if limit is not None:
+            args.extend(["--limit", str(limit)])
+        ev, _, _, rc = run_json(args)
+        receipt = K.read_record.load_record(ev[-1]["read_record_path"])
+        K.read_record.verify_capture(receipt)
+        K.read_record.verify_reference(receipt)
+        check("one-shot %s records actual saved extent and whole reference" % expected,
+              receipt["status"] == expected and receipt["bytes"] == available
+              and receipt["short_by"] == (limit or K.FLASH_SIZE) - available
+              and rc == int(expected == "partial") and receipt["exit_code"] == rc
+              and receipt["reference"]["sha256"] == job_record.digest(REF))
+    check("read receipts do not enter write continuity", not job_record.list_records(read_dir))
+finally:
+    FakeECU = _real
 
 print()
 print(("FAILED: " + ", ".join(FAILS)) if FAILS else "ALL END-TO-END CHECKS PASSED")

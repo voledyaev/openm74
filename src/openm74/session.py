@@ -18,6 +18,18 @@ class Session:
     """
 
     def __init__(self, *, log=None, events=None):
+        self.reviewed_flash = None
+        self.reviewed_record = None
+        self.record = None
+        self.record_path = None
+        self.read_record_dir = None
+        self.read_record_path = None
+        self.read_capture_path = None
+        self.read_reference = None
+        self.read_limit = None
+        self.job = None
+        self.outcome = None
+        self.emit_summary = False
         self.log = log
         self.events = events
         self.reference = os.environ.get("OPENM74_REFERENCE", "")

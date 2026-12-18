@@ -10,6 +10,108 @@ over K-line, on the bench. Cross-platform, no vendor DLLs, no dongle, MIT licens
 The screenshots show the released v1.0.1 interface. The current source uses a workspace: choose
 Read or Write, then start with the action button; the log opens in a separate window.
 
+### Start here
+
+| Job | First action | What to check |
+|---|---|---|
+| Compare files without an ECU | Compare files… | Check lengths and differences. The ROM checksum is a separate check |
+| Capture a copy | Read | Check the board and connections against the [guide](docs/HARDWARE.md). Confirm that a full dump was saved |
+| Prepare a write | Write | A full 832 KiB image is required. Review the file, ECU, port, verification mode and backup folder before confirming |
+| Review an interruption | Open **Job history…** and locate the original backup | Check whether writing began. Confirm the target and image again before selecting resume |
+
+[Product scope and delivery plan](docs/PRODUCT.md) separates current features from proposed work.
+
+### Working with files
+
+**File review without an adapter.** Start `uv run openm74-gui --offline` from the
+repository. Optionally add a folder containing write records after `--offline`.
+This mode skips port discovery and disables ECU communication. Inspect an image,
+compare two files, or use **Job history… → Check files** to verify the intended
+image and original backup against the recorded hashes. Normal operation requires
+a separate launch. A [training kit](docs/PRODUCT.md#handing-off-an-interrupted-job)
+is available for an interruption exercise.
+
+In **Write**, selecting a full image checks its ROM checksum on the computer. The form and
+confirmation show whether it matches, differs or could not be checked. A mismatch is advisory.
+Before asking for a power cycle, the workspace checks the destination folder and free space.
+Blocking conditions are listed separately from warnings. Review the file SHA-256 and the
+backup location in the confirmation. Changing the image or write settings invalidates approval.
+The engine uses the reviewed bytes even if the file is replaced later.
+
+**Read the outcome before disconnecting.** A partial file is an incomplete capture.
+A complete read without a reference leaves the comparison open. A write refused before
+erasing and an interrupted write have separate outcomes. Fast mode checks sector
+checksums. Reliable mode also requires a final byte comparison. Check the counts of
+skipped sectors and unplaced bytes. Leave the original backup intact and review the
+target and image before choosing resume for another attempt.
+
+**After reading**, open **Job history… → Check capture**. For a standard read
+the GUI saves an `openm74-read-<uuid>.json` record in the working folder.
+It contains paths, size, SHA-256 and the result of any reference comparison.
+The check verifies the saved file against its record offline. A matching
+prefix says nothing about the remaining bytes. A short file cannot serve
+as a full recovery backup. Opening the comparator compares complete files.
+Use the text report to share the result without local paths. On the CLI,
+opt in with `--oneshot --read-record-dir DIR` and choose an existing directory.
+A record error is reported separately and leaves the read outcome unchanged.
+
+**After an interruption** open **Job history…** and select the record by time and
+image hash. Each standard full-image write with a backup has a local
+`openm74-job-<uuid>.json` beside its first backup. Keep the files and their original
+names. A later snapshot can contain a partly programmed image. A record with no final
+outcome may belong to an active job. Check that it has stopped first.
+
+* **Compare backup and image** compares the original backup and intended file on disk.
+  It cannot establish the current contents of the ECU.
+* **Prepare to resume** checks the files and fills in the form. It starts no I/O on the
+  ECU. Confirm the same physical unit for this attempt. Before erasing, the engine
+  compares identification data, flash layout and the preserved boot sector. Those
+  measurements can match across units. A lost or changed backup blocks continuation.
+* **Export report…** creates a new UTF-8 `.txt` with hashes, attempts, verification
+  and exceptions. Share that file instead of the local record, which contains paths.
+  A failed export leaves the job outcome intact.
+
+For a final machine-readable outcome add `--progress json --job-summary` to a standard
+read or write. The [event fields](docs/DEVELOPING.md) can include local paths.
+After a read, the workspace shows the path to the saved image or partial capture. After a write
+attempt, it shows the saved backup. The folder button opens the file’s location.
+**Compare files…** shows the full SHA-256 of the selected image or saved readout.
+Each 768 or 832 KiB image also has its own internal ROM checksum result. Two identical
+copies can both have a checksum mismatch.
+Clicking **Compare files…** while its window is open brings it forward with the current pair.
+If you select another image in the workspace first, the button compares it with the same second file.
+Choose a second local file to compare their contents, or copy either hash. The window
+identifies paths that point to the same file, including links. Empty files trigger a warning and have
+no digest to copy. For separate nonempty files of equal
+size it shows how many bytes differ and the first differing file offset. For unequal sizes
+it shows both lengths, whether the shorter file matches the start of the longer file, and where
+the longer file’s extra bytes begin. When the shared portion differs, the window gives the count
+and first differing offset within it. If a file changes after comparison, the window clears the result.
+For the first difference, two hex rows show the same file offsets with up to four bytes on
+each side. Brackets mark the differing position. A dash pair (`--`) marks a missing byte
+at the end of the shorter file.
+Use **Previous** and **Next** to select a difference range. The counter shows its position, inclusive
+bounds and length. Enter a range number (starting at 1) or a file offset such as `0x1A` or `@0x1A`, then press
+**Enter** or **Go**. An offset selects the range containing that byte. If the byte matches or
+the offset is outside both files, the current range stays selected. Moving to another range
+reads at most nine bytes per file. Large range indexes
+use temporary disk space released when the comparison changes or closes.
+Use **Copy @0x… for map search** to copy the start of the selected range, then paste
+it into the map search field in your calibration editor. If one file is an exact prefix, the address points
+to the first extra byte in the longer file.
+The window counts uninterrupted ranges of differences and lists the first three with inclusive
+start and end offsets and lengths in bytes. Extra bytes at the end of a longer file count as
+one range, joined to the previous range if they touch.
+**Copy range** copies the selected inclusive bounds as `@0x1A-0x2F` for map search.
+Paste the same format into the jump field to select the range containing both offsets.
+**Export all ranges to CSV…** saves every range for the reviewed pair, including any extra
+bytes at the end. The CSV columns are hexadecimal start, inclusive hexadecimal end, and
+decimal byte length. Export rereads both files and checks their SHA-256 before replacing
+the chosen CSV. Choose a separate regular file.
+Use **Check again** to compare the same paths. If a selected file could not be read, the
+window retries automatically when that file appears or changes.
+
+
 ---
 
 ## What it does
@@ -58,9 +160,8 @@ arbitrary code and runs it — which is what makes reading possible at all, and 
 erased ECU recoverable rather than scrap.
 
 What this project adds over the existing K-line tooling is **cross-platform**, **verified**
-and **quick**: it runs on Windows, macOS and Linux from one code path; it reads a full
-backup before erasing a byte and refuses to start without one; it verifies every sector and
-says so when something did not land; and a whole 832 KB image goes in about eight minutes in fast mode, about thirteen in the reliable one that is the default.
+and **quick**: it runs on Windows, macOS and Linux from one code path; it checks a full
+backup before erasing by default, verifies each programmed sector and reports any mismatch, and a whole 832 KB image goes in about eight minutes in fast mode, about thirteen in the reliable one that is the default.
 
 CAN research is paused at an offline checkpoint (2026-10-27), pending ECU/adapter bench
 validation. [Research index and restart guide](docs/RESEARCH.md) collects the evidence,
@@ -70,18 +171,20 @@ reproduction commands and unresolved questions. The working application remains 
 
 Flashing an ECU can leave it non-running. This tool is built around that fact:
 
-* **A full backup is read before a single byte is erased**, and a write that cannot get
-  that backup does not start. It is checked against the ECU's own checksum, not just
-  received. (`--write-selftest`, which rewrites a single page or sector, saves that page or
+* **In the GUI and by default in the CLI, both write modes require a full backup before erasure.**
+  The backup is checked against the ECU's own checksum. The CLI has an explicit exception,
+  `--no-backup`, which omits this recovery copy. (`--write-selftest`, which rewrites a single page or sector, saves that page or
   sector instead of all 832 KB — same rule, proportionate scope.)
 * **Every sector is verified** after it is written; a mismatch stops the run rather than
   being discovered at the end
 * **A write can be stopped, and resumed.** Closing the window during one asks the write to
   finish the sector it is on and stop there — behind it everything is verified, ahead of it
-  nothing has been touched. `Ctrl-C` on the command line does the same. Re-run the same
-  command with `--resume` and the sectors already correct are skipped.
-  There is deliberately no way to stop *inside* a sector: an erase that has begun must be
-  followed by its programming, or the old contents are gone and the new ones never arrived
+  nothing has been touched. `Ctrl-C` on the command line does the same. Resuming via
+  `--continue-job` checks the sectors again and skips those that match.
+  The first stop request takes effect before the next erase. A running
+  `--write-selftest` finishes restoring its original bytes once its first erase has begun.
+  A request after the last sector lets final verification finish. A second `Ctrl-C`
+  interrupts immediately and can leave the current sector incomplete.
 * **The boot loader lives in mask ROM** and does not depend on flash contents, so an ECU
   whose flash is empty or half-written should still answer this same tool. Said as
   reasoning, not as a demonstration: recovery from a deliberately erased ECU has not been
@@ -108,7 +211,7 @@ than in a browser tab you have to keep finding — Help → Wiring:
 
 ## Quick start
 
-Ready-made downloads are on the [Releases](../../releases) page, with the SHA256 of each
+Ready-made downloads are on the [Releases](https://github.com/voledyaev/openm74/releases) page, with the SHA256 of each
 file next to it. They are not kept in the tree: a committed binary is ten megabytes added to
 history on every rebuild, for a file that goes stale the moment the source moves — and a
 stale binary beside fresh sources is worse than none, because whoever downloads it gets bugs
@@ -130,9 +233,21 @@ uv sync
 uv run openm74-gui                                          # graphical
 uv run openm74 --port COM3 --oneshot --out dump.bin          # read
 uv run openm74 --port COM3 --flash image.bin --yes           # write
-uv run openm74 --port COM3 --flash image.bin --yes --resume  # continue an interrupted write
 uv run openm74 --port COM3 --linktest                        # check the wiring
 ```
+
+For a backed-up full write, select the exact record with `--continue-job PATH` and
+confirm the physical unit with `--confirm-same-ecu` in addition to `--yes`.
+The default `--backup-dir` is the working directory. Legacy `--resume` for a full
+write works only if that directory has no job records and cannot check the original
+target or backup.
+
+For the read command above, a short capture goes beside the chosen output as
+`dump.bin.part`. If synchronization fails, the raw capture goes to `--backup-dir`
+as `dump.bin.raw`. Retries keep earlier captures and report the actual filename.
+A complete read replaces the chosen dump only after the new data has been saved.
+For complete dumps, `--oneshot`, `--mon-read` and `--stitch` follow output symlinks,
+require a regular file as the destination and preserve an existing file's Unix rwx bits.
 
 Plain pip works too: `pip install -e .`, then `openm74` and `openm74-gui`.
 
@@ -166,6 +281,20 @@ invisible text ships.
 
 To compare a read against a dump you took earlier, pass `--reference dump.bin` (or set
 `OPENM74_REFERENCE`). None is shipped: a dump is one vehicle's data.
+
+Offline, `--verify FILE --reference REF` exits successfully when both files are
+nonempty and byte-identical. Without a reference it reports SHA-256 and the ROM
+checksum for a nonempty file. The ROM checksum is advisory in both cases.
+With `--progress json`, the final `result` has `what="verify"` and reports
+`reference_status` when the input could be read. The same line in the text report
+shows both outcomes. The JSON field `rom_checksum_status` describes the input
+file’s internal checksum: `match`, `mismatch`, or `not_checked`.
+
+For `--oneshot` and `--mon-read`, a successful read can differ from an earlier
+dump. The read result reports the comparison separately in `reference_status`.
+A limited read compares only its requested range. The GUI also shows whether
+the saved image matched or differed, or the selected reference could not be used.
+Choose separate files for the dump and the reference.
 
 Bringing up a new bench and nothing works? `--linktest` measures both directions
 separately and says which one is bad and what that implicates. There are lower-level
@@ -318,7 +447,7 @@ given one):
 
 | | |
 |---|---|
-| checksum routine found | 119 of 120 — absent only in the pre-production `I414DA01` |
+| production checksum routine identified | 119 of 120. The separate routine in pre-production `I414DA01` compares RAM `0xBC2A` with ROM `0xC8BD58`. The stock file stores `0x862B` there and its covered bytes sum to `0x2AF9`. The GUI preview and CLI report this factory discrepancy only for its exact SHA-256. [Research and verification](docs/RESEARCH.md) |
 | computed = AvtoVAZ's published checksum | 105 of the 109 the table lists |
 | computed = the image's own field | 106 of 119 |
 | field stale, `P0601` masked off | 11 — 7 of them carry the checksum of another version in the corpus |
@@ -407,8 +536,8 @@ authorised to work on, and make sure what you do with it is lawful where you are
 judgement is yours, not this project's.
 
 **No warranty.** The MIT licence says this in legal language; in plain language: this
-software is provided as-is, and the authors are not liable if something goes wrong. Take
-the backup. The tool refuses to write without one for a reason.
+software is provided as-is, and the authors are not liable if something goes wrong. Keep
+the original backup separate from any copies taken after an interruption.
 
 ## Documentation
 

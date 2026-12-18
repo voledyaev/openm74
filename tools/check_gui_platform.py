@@ -19,9 +19,14 @@ Run it on each platform you ship to:
 
 It opens a window briefly and closes it again.  Nothing is written and no ECU is touched.
 """
+import gc
+import hashlib
 import os
 import json
 import sys
+import time
+import threading
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -190,7 +195,7 @@ print("\n[7a] both palettes, checked arithmetically -- not just the one this mac
 # from either appearance.  This is the check that matters most: dark mode broke once because
 # nobody could see it while working in light mode, and "switch the OS theme and look" is not
 # a test anyone runs twice.
-TEXT_MIN, LARGE_MIN, SHAPE_MIN = 4.5, 3.0, 1.4
+TEXT_MIN, SHAPE_MIN = 4.5, 1.4
 for theme_name in sorted(G.THEMES):
     T = G.THEMES[theme_name]
     worst = []
@@ -202,17 +207,16 @@ for theme_name in sorted(G.THEMES):
         for surf in ("surface", "surface_alt", "surface_head"):
             worst.append((G.contrast(root, T[tok], T[surf]), floor,
                           "%s on %s" % (tok, surf)))
-    for tok, floor in (("ink_faint", LARGE_MIN), ("warn", LARGE_MIN)):
+    for tok, floor in (("ink_faint", TEXT_MIN), ("warn", TEXT_MIN)):
         worst.append((G.contrast(root, T[tok], T["surface"]), floor, "%s on surface" % tok))
     for tok in ("pwr", "gnd", "ena", "sig", "mut"):
-        # semantic colours label bold text, so the large-text floor is the honest one, and
-        # they land on plain rows and alternating rows alike
+        # Coloured pin labels appear on both plain and alternating table rows.
         for surf in ("surface", "surface_alt"):
-            worst.append((G.contrast(root, T[tok], T[surf]), LARGE_MIN,
+            worst.append((G.contrast(root, T[tok], T[surf]), TEXT_MIN,
                           "%s on %s" % (tok, surf)))
     for tok in ("pwr", "gnd", "ena", "sig"):
         # the pin chips: dark ink on a light chip, or light ink on a dark one
-        worst.append((G.contrast(root, T["on_chip"], T[tok]), LARGE_MIN,
+        worst.append((G.contrast(root, T["on_chip"], T[tok]), TEXT_MIN,
                       "on_chip on %s" % tok))
     # not text: an unhighlighted pin only has to be visibly a shape on the surface
     worst.append((G.contrast(root, T["pin_off"], T["surface"]), SHAPE_MIN,
@@ -242,7 +246,7 @@ for theme_name in sorted(G.THEMES):
         check("light: ground is the most saturated-dark, i.e. structural",
               lum["gnd"] < lum["pwr"], "ground %.3f vs power %.3f" % (lum["gnd"], lum["pwr"]))
     # "Muted" is saturation, not contrast.  Encoding it as least-contrast was wrong on a light
-    # surface, where contrast measures darkness: the amber at 4.4:1 draws far more attention
+    # surface, where contrast measures darkness: saturated amber draws far more attention
     # than a neutral grey at 5.2:1.  Saturation is what actually makes CAN recede, and it is
     # the same statement in both themes.
     def sat(hexcol):
@@ -279,7 +283,7 @@ check("the legend spells out the coordinates too",
       legend_text[:70] + "...")
 
 print("\n[7c] and the strings the drawings really put on screen, as drawn")
-print("    (appearance right now: %s)" % G.THEME_NAME.upper())
+
 
 
 def behind(cv, item):
@@ -295,25 +299,17 @@ def behind(cv, item):
 
 
 holder = tk.Frame(root)
-for name, fn in (("draw_pinout", G.draw_pinout), ("draw_connectors", G.draw_connectors)):
-    cv = fn(holder)
-    worst, worst_text, dim = 99.0, "", []
-    for item in cv.find_all():
-        if cv.type(item) != "text":
-            continue
-        fill = cv.itemcget(item, "fill")
-        ratio = G.contrast(cv, fill, behind(cv, item))
-        text = cv.itemcget(item, "text")[:34]
-        if ratio < worst:
-            worst, worst_text = ratio, text
-        if 3.0 <= ratio < 4.5:
-            dim.append((ratio, text))
-    # 3.0 is the floor for large/bold text and for deliberately muted rows; the bug this
-    # guards against measured 1.00, so anything remotely close to it fails loudly.
-    check("%s: every string clears 3.0:1" % name, worst >= 3.0,
-          "worst %.2f:1 on %r" % (worst, worst_text))
-    for ratio, text in dim[:3]:
-        note("%s: %r is quiet at %.2f:1 (deliberate for muted rows)" % (name, text, ratio))
+for theme_name, palette in G.THEMES.items():
+    with patch.object(G, "THEME", palette):
+        for name, fn in (("draw_pinout", G.draw_pinout), ("draw_connectors", G.draw_connectors)):
+            cv = fn(holder)
+            ratios = [(G.contrast(cv, cv.itemcget(item, "fill"), behind(cv, item)),
+                       cv.itemcget(item, "text")) for item in cv.find_all()
+                      if cv.type(item) == "text"]
+            worst, label = min(ratios)
+            check("%s %s: every label clears %.1f:1" % (theme_name, name, TEXT_MIN),
+                  worst >= TEXT_MIN, "worst %.2f:1 on %r" % (worst, label))
+            cv.destroy()
 
 if app is not None:
     bg = app.log.cget("background")
@@ -411,13 +407,701 @@ check("every help tab exists in both languages",
 check("system detection returns a language we have",
       i18n.detect() in i18n.LANGS, "detected %r" % i18n.detect())
 
+def wait_preview(app, window):
+    deadline = time.monotonic() + 5
+    while app._preview_result is None and time.monotonic() < deadline:
+        window.update()
+        time.sleep(0.01)
+
+
+
+def check_read_history(app, folder, lang):
+    from openm74 import read_record
+
+    capture = os.path.realpath(os.path.join(folder, "evidence.part"))
+    ref = os.path.realpath(os.path.join(folder, "baseline.bin"))
+    result = b"abcd"
+    before = result + b"efgh"
+    for path, data in ((capture, result), (ref, before)):
+        with open(path, "wb") as stream:
+            stream.write(data)
+    digest = G.job_record.digest
+    card = read_record.save(
+        folder, capture,
+        dict(bytes=len(result), sha256=digest(result), reference_status="match"),
+        dict(status="partial_capture", exit_code=1), len(before),
+        dict(path=ref, bytes=len(before), sha256=digest(before),
+             compared_bytes=len(result), compared_sha256=digest(result)))
+    with patch.object(app, "outdir", folder), patch.object(
+            G.messagebox, "showinfo") as info, patch.object(G.messagebox, "showerror") as error:
+        window = app.history()
+        window.selector.current(window.paths.index(card))
+        window.show()
+        body = window.text.get("1.0", "end")
+        window.attach_btn.invoke()
+        check("%s: capture history separates prefix match from full recovery" % lang,
+              G.t("record.not_full") in body and G.t("record.prefix", len(result)) in body
+              and info.called and G.t("record.not_full") in info.call_args.args[1]
+              and not app.resume.get() and app.record_selection is None)
+        with patch.object(window, "compare") as compare:
+            window.compare_btn.invoke()
+            check("%s: read evidence selects the recorded pair" % lang,
+                  compare.called and compare.call_args.args[1:] == (capture, ref))
+            with open(ref, "wb") as stream:
+                stream.write(result + b"xxxx")
+            window.compare_btn.invoke()
+            check("%s: replaced read reference invalidates comparison" % lang,
+                  compare.call_count == 1 and error.called
+                  and error.call_args.args[1] == G.t("record.reference_changed"))
+        with open(capture, "wb") as stream:
+            stream.write(b"xxxx")
+        window.attach_btn.invoke()
+        check("%s: capture history rejects new bytes under the old name" % lang,
+              error.called and error.call_args.args[1] == G.t("record.capture_changed"))
+        window.destroy()
+        window = app.history(writes_only=True)
+        check("%s: no read record in the write continuation picker" % lang,
+              card not in window.paths and bool(window.paths))
+        window.destroy()
+    for path in (capture, ref, card):
+        os.unlink(path)
+
+
+def check_record_review(app, source, folder, lang):
+    backup = os.path.join(folder, "original.bin")
+    with open(backup, "wb") as stream:
+        stream.write(b"z" * G.K.FLASH_SIZE)
+    image = G.read_write_image(source)
+    writer = G.job_record.RecordWriter.start(folder, source, image, "reliable")
+    try:
+        writer.target(dict(manuf=17, chipid=34, revision=3, mem_type=5,
+                           modules=[1, 2], flash_bytes=len(image)))
+        writer.backup(backup, G.read_write_image(backup), image)
+        writer.before_erase(0xC02000)
+    finally:
+        writer.close()  # Simulate a process exit without a final result.
+    check_read_history(app, folder, lang)
+    with patch.object(app, "outdir", folder), patch.object(app, "run") as run, patch.object(
+            G.messagebox, "showerror") as error, patch.object(
+            G.messagebox, "askokcancel", return_value=False) as confirm:
+        app.resume_btn.invoke()
+        window = app._history
+        window.update()
+        body = window.text.get("1.0", "end")
+        check("%s: the chooser identifies the image before selecting a job" % lang,
+              os.path.basename(source) in window.selector.get()
+              and G.job_record.digest(image)[:12] in window.selector.get())
+        check("%s: a stopped job shows its original backup and unconfirmed result" % lang,
+              backup in body and G.t("record.unknown") in body and not app.resume.get())
+        with patch.object(window, "compare") as compare:
+            window.compare_btn.invoke()
+            check("%s: comparison uses the original backup and intended image" % lang,
+                  compare.call_args.args[1:] == (backup, source))
+        report = os.path.join(folder, "portable.txt")
+        with patch.object(G.filedialog, "asksaveasfilename", return_value=report), patch.object(
+                G.messagebox, "showinfo"):
+            window.export_btn.invoke()
+        with open(report, encoding="utf-8") as stream:
+            text = stream.read()
+        check("%s: export preserves evidence without local paths" % lang,
+              G.job_record.digest(image) in text and folder not in text and source not in text)
+        window.attach_btn.invoke()
+        check("%s: preparing a continuation only selects the job" % lang,
+              app.resume.get() and not run.called and not confirm.called)
+        app.do_write()
+        detail = confirm.call_args.args[1]
+        check("%s: cancelling confirmation clears the reviewed resume choice" % lang,
+              not app.resume.get() and app.record_selection is None and G.t("ui.resume_review")
+              in detail and G.t("record.confirm") in detail and backup in detail)
+        check("%s: write confirmation identifies the full file and port" % lang,
+              source in detail and "TEST1" in detail
+              and G.t("ui.file_checksum_unknown") in detail)
+        app.history().attach_btn.invoke()
+        confirm.return_value = True
+        app.do_write()
+        argv = run.call_args.args[0]
+        check("%s: confirmation binds the worker to this record" % lang,
+              argv[argv.index("--continue-job") + 1] == writer.path
+              and "--confirm-same-ecu" in argv and "--resume" not in argv)
+        run.reset_mock()
+        app.history().attach_btn.invoke()
+        with open(writer.path, "a", encoding="utf-8") as stream:
+            stream.write(" ")
+        app.do_write()
+        check("%s: changed record invalidates the selection before power" % lang,
+              not run.called and G.t("record.record_changed") in error.call_args.args[1])
+        app.history().attach_btn.invoke()
+        os.unlink(backup)
+        app.do_write()
+        check("%s: missing original prevents continuation before power" % lang,
+              not run.called and G.t("record.backup_unavailable") in error.call_args.args[1])
+        os.unlink(writer.path)
+
+
+def check_pending_preview_switch(app, window, first, second, lang):
+    entered, release = threading.Event(), threading.Event()
+
+    def inspect(path):
+        if path == second:
+            entered.set()
+            release.wait(5)
+            return "ui.file_checksum_match", G.read_write_image(path)
+        return "ui.file_checksum_mismatch", G.read_write_image(path)
+
+    with open(second, "wb") as image:
+        image.truncate(G.K.FLASH_SIZE)
+    with patch.object(G, "inspect_write_image", side_effect=inspect):
+        app.path.set(second)
+        app.start_preview()
+        try:
+            check("%s: checksum runs off the Tk thread" % lang, entered.wait(1))
+            app.path.set(first)
+            check("%s: switching files clears a pending verdict" % lang,
+                  G.t("ui.file_checksum_busy") in app.file_info.get())
+        finally:
+            release.set()
+        wait_preview(app, window)
+        with patch.object(G.messagebox, "askokcancel", return_value=False) as confirm:
+            app.do_write()
+            check("%s: only the newest file's mismatch reaches confirmation" % lang,
+                  G.t("ui.file_checksum_mismatch") in app.file_info.get()
+                  and G.t("ui.file_checksum_mismatch") in confirm.call_args.args[1])
+
+
+def deliver_verdict(app, events, code):
+    for event in events:
+        app.q.put(("event", json.dumps(event) + "\n"))
+    app.q.put(("done", code))
+    app.root.after_cancel(app._drain_id)
+    app.drain()
+
+
+def check_file_comparison(app, source, lang):
+    # Finalize discarded Tk test windows on the event-loop thread before starting a worker.
+    gc.collect()
+    app.compare_btn.invoke()
+    dialog = app._comparison
+
+    def wait():
+        deadline = time.monotonic() + 5
+        while dialog.pending is not None and time.monotonic() < deadline:
+            dialog.update()
+            time.sleep(0.01)
+        gc.collect()  # Replaced Tk dialogs must be finalized on their event-loop thread.
+
+    wait()
+    with open(source, "rb") as stream:
+        data = stream.read()
+    digest = hashlib.sha256(data).hexdigest().upper()
+    check("%s: comparison opens the selected or saved file with its complete SHA-256" % lang,
+          dialog.paths[0].get() == source and dialog.hashes[0].get() == digest)
+    with tempfile.TemporaryDirectory() as directory:
+        twin = os.path.join(directory, os.path.basename(source))
+
+        def compare(contents):
+            with open(twin, "wb") as stream:
+                stream.write(contents)
+            with patch.object(G.filedialog, "askopenfilename", return_value=twin):
+                dialog.pick(1)
+            wait()
+
+        compare(bytes([data[0] ^ 1]) + data[1:])
+        check("%s: same basename and size with one changed byte report different" % lang,
+              dialog.status.get() == G.t("ui.hash_differ", 1, 0)
+              and dialog.hashes[0].get() != dialog.hashes[1].get())
+        rows = dialog.excerpt.cget("text").splitlines()
+        check("%s: first-byte excerpt has the two actual hex values" % lang,
+              len(rows) == 5 and rows[0] == G.t("ui.hash_hex", 0)
+              and f"0x00000000  [{data[0]:02X}]" in rows[1]
+              and f"0x00000000  [{data[0] ^ 1:02X}]" in rows[2])
+        def check_offset(value):
+            query = "@0x%X" % value
+            with patch.object(dialog, "clipboard_append") as append, patch.object(
+                    dialog, "clipboard_clear") as clear:
+                label = dialog.offset_btn.cget("text")
+                dialog.offset_btn.invoke()
+                check("%s: first offset %s copies a map search string" % (lang, query),
+                      label == G.t("ui.hash_copy_offset", query)
+                      and dialog.offset_btn.winfo_manager()
+                      and clear.call_count == 1 and append.call_args.args == (query,)
+                      and dialog.offset_btn.cget("text") == G.t("ui.hash_copied_offset", query))
+
+        check_offset(0)
+        changed = bytearray(data)
+        for pos in (262143, 262144, len(data) - 1):
+            changed[pos] ^= 0xff
+        compare(changed)
+        check("%s: count and first difference span a read block boundary" % lang,
+              dialog.status.get() == G.t("ui.hash_differ", 3, 262143))
+        rows = dialog.excerpt.cget("text").splitlines()
+        for i, content in enumerate((data, changed), 1):
+            cells = rows[i].split()[3:]
+            actual = [int(value.strip("[]"), 16) for value in cells]
+            check("%s: excerpt row %d spans the 256 KiB boundary" % (lang, i),
+                  "0x0003FFFB" in rows[i] and actual == list(content[262139:262148])
+                  and cells[4].startswith("[") and cells[4].endswith("]"))
+        check("%s: adjacent changes straddling blocks form one inclusive range" % lang,
+              rows[3:] == [G.t("ui.hash_ranges", 2, 2),
+                           G.t("ui.hash_range", 262143, 262144, 2),
+                           G.t("ui.hash_range", len(data)-1, len(data)-1, 1)])
+        scattered = bytearray(data)
+        for start, end in [(1, 2), (4, 6), (8, 12), (100, 102), (262145, 262146)]:
+            for index in range(start, end):
+                scattered[index] ^= 0xff
+        compare(scattered)
+        check("%s: report counts all ranges and displays only the first three" % lang,
+              dialog.excerpt.cget("text").splitlines()[3:] == [
+                  G.t("ui.hash_ranges", 3, 5), G.t("ui.hash_range", 1, 1, 1),
+                  G.t("ui.hash_range", 4, 5, 2), G.t("ui.hash_range", 8, 11, 4)])
+        check("%s: navigation starts at the first of five ranges" % lang,
+              dialog.navigation.winfo_manager() and dialog.previous_btn.instate(["disabled"])
+              and dialog.range_label.cget("text") == G.t("ui.range_position", 1, 5, 1, 1, 1))
+        with patch.object(G, "inspect_local_files", side_effect=AssertionError("full reread")):
+            for _ in range(4):
+                dialog.next_btn.invoke()
+            check_offset(262145)
+            rows = dialog.excerpt.cget("text").splitlines()
+            check("%s: final range shows its bytes and disables the next button" % lang,
+                  dialog.range_label.cget("text") == G.t(
+                      "ui.range_position", 5, 5, 262145, 262145, 1)
+                  and rows[0] == G.t("ui.hash_hex", 262145)
+                  and f"[{scattered[262145]:02X}]" in rows[2]
+                  and dialog.next_btn.instate(["disabled"]))
+            dialog.previous_btn.invoke()
+            check_offset(100)
+        with patch.object(G, "range_samples", side_effect=PermissionError("test read error")), \
+                patch.object(G.messagebox, "showerror") as error:
+            dialog.previous_btn.invoke()
+            check("%s: a failed short read preserves the displayed selection" % lang,
+                  error.called and dialog.selected_offset == 100 and dialog.range_position == 3)
+        def jump(query):
+            dialog.range_query.delete(0, "end")
+            dialog.range_query.insert(0, query)
+            dialog.jump_btn.invoke()
+
+        with patch.object(G, "inspect_local_files", side_effect=AssertionError("full reread")):
+            for query, position, offset in (("1", 0, 1), ("5", 4, 262145), ("@0x000B", 2, 8),
+                                            (" 0X04 ", 1, 4)):
+                jump(query)
+                check("%s: direct jump %s selects the containing range" % (lang, query),
+                      dialog.range_position == position and dialog.selected_offset == offset
+                      and not dialog.jump_error.winfo_manager())
+            for query, error_text in (("0", G.t("ui.range_bad_number", 5)),
+                                      ("6", G.t("ui.range_bad_number", 5)),
+                                      ("@0x", G.t("ui.range_bad_query")),
+                                      ("0xC", G.t("ui.range_equal_at", 12)),
+                                      (f"0x{len(data):X}", G.t("ui.range_outside_files"))):
+                jump(query)
+                check("%s: invalid jump %s explains the miss without moving" % (lang, query),
+                      dialog.selected_offset == 4 and dialog.jump_error.winfo_manager()
+                      and dialog.jump_error.cget("text") == error_text)
+            for address, expected, query in (("@0x4-0x5", 1, "@0x4-0x5"),
+                                             ("@0x9-0xA", 2, "@0x8-0xB"),
+                                             ("@0x1-0x1", 0, "@0x1-0x1")):
+                jump(address)
+                with patch.object(dialog, "clipboard_clear"), patch.object(
+                        dialog, "clipboard_append") as put:
+                    dialog.range_copy_btn.invoke()
+                    check("%s: copied bounds for %s" % (lang, address),
+                          dialog.range_position == expected and put.call_args.args == (query,))
+            for address, reason in (("@0x5-0x4", "ui.range_reversed"),
+                                    ("@0x1-0x5", "ui.range_not_inside"),
+                                    ("@0xC-0xF", "ui.range_not_inside")):
+                jump(address)
+                check("%s: rejected bounds %s preserve selection" % (lang, address),
+                      dialog.range_position == 0 and dialog.jump_error.cget("text") == G.t(reason))
+            jump("4")
+            check("%s: a valid jump clears the prior error" % lang,
+                  not dialog.jump_error.winfo_manager() and dialog.selected_offset == 100)
+        dialog.update_idletasks()
+        check("%s: direct jump controls fit an 800-pixel-wide window" % lang,
+              dialog.navigation.winfo_reqwidth() <= 780 and dialog.winfo_reqwidth() <= 800)
+        report = os.path.join(directory, "all-ranges.csv")
+        with patch.object(G.filedialog, "asksaveasfilename", return_value=report), patch.object(
+                G.messagebox, "showinfo") as saved:
+            dialog.export_btn.invoke()
+            deadline = time.monotonic() + 5
+            while dialog.export_pending is not None and time.monotonic() < deadline:
+                dialog.update()
+                time.sleep(0.01)
+            with open(report, encoding="ascii") as stream:
+                csv_rows = stream.read().splitlines()
+            check("%s: explicit CSV export includes ranges beyond the three on screen" % lang,
+                  saved.called and csv_rows == [
+                      "start_hex,end_hex_inclusive,length_bytes", "0x00000001,0x00000001,1",
+                      "0x00000004,0x00000005,2", "0x00000008,0x0000000B,4",
+                      "0x00000064,0x00000065,2", "0x00040001,0x00040001,1"])
+        with patch.object(G.filedialog, "asksaveasfilename", return_value=""), patch.object(
+                G, "export_ranges_csv") as export:
+            dialog.export_btn.invoke()
+            check("%s: cancelling the save picker skips the export" % lang, not export.called)
+        original_samples = G.range_samples
+
+        def replace_while_navigating(signatures, offset):
+            replacement = twin + ".replacement"
+            with open(replacement, "wb") as stream:
+                stream.write(data)
+            os.replace(replacement, twin)
+            return original_samples(signatures, offset)
+
+        with patch.object(G, "range_samples", side_effect=replace_while_navigating):
+            dialog.previous_btn.invoke()
+            check("%s: replacement during navigation clears the entire stale result" % lang,
+                  dialog.status.get() == G.t("ui.hash_stale")
+                  and not dialog.navigation.winfo_manager() and dialog.range_index is None
+                  and dialog.selected_offset is None)
+        compare(b"")
+        check("%s: empty copy has no usable digest, original remains available" % lang,
+              dialog.hashes[0].get() == digest and not dialog.hashes[1].get()
+              and dialog.buttons[3].instate(["disabled"])
+              and G.t("ui.hash_empty") in dialog.status.get()
+              and not dialog.excerpt.cget("text") and not dialog.excerpt.winfo_manager()
+              and dialog.export_btn.instate(["disabled"]))
+        other = os.path.join(directory, "empty-copy")
+        with open(other, "wb"):
+            pass
+        hashes, verdict = G.compare_local_files([other, twin], threading.Event())
+        check("%s: two empty files cannot confirm a backup" % lang,
+              hashes == ["", ""] and verdict.count(G.t("ui.hash_empty")) == 2)
+        compare(data[:-1])
+        common = len(data) - 1
+        expected = "\n".join((G.t("ui.hash_sizes", len(data), common),
+                              G.t("ui.hash_overlap_match", common),
+                              G.t("ui.hash_extra_bytes", 1, common, 1)))
+        check("%s: an intact shorter file is identified as an exact prefix" % lang,
+              dialog.status.get() == expected)
+        rows = dialog.excerpt.cget("text").splitlines()
+        check("%s: exact prefix highlights the first extra byte against EOF" % lang,
+              rows[0] == G.t("ui.hash_hex", common)
+              and rows[1].endswith(f"[{data[-1]:02X}]") and rows[2].endswith("[--]"))
+        check_offset(common)
+        check("%s: ROM status identifies only the nonstandard-size file" % lang,
+              dialog.checksums[1].get() == G.t("ui.hash_rom_size")
+              and dialog.checksums[0].get() == G.t("ui.file_checksum_unknown"))
+        # Mismatches on a block boundary and inside the final unequal-length chunks.
+        altered = bytearray(data[:262150])
+        for index in (262143, 262144, 262149):
+            altered[index] ^= 1
+        compare(altered)
+        common = len(altered)
+        overlap = G.t("ui.hash_overlap_differ", 3, 262143)
+        tail = len(data) - common
+        check("%s: prefix differences exclude the unmatched tail" % lang,
+              dialog.status.get().splitlines() == [
+                  G.t("ui.hash_sizes", len(data), common), overlap,
+                  G.t("ui.hash_extra_bytes", 1, common, tail)])
+        check("%s: last differing shared byte and extra tail form one range" % lang,
+              dialog.excerpt.cget("text").splitlines()[3:] == [
+                  G.t("ui.hash_ranges", 2, 2), G.t("ui.hash_range", 262143, 262144, 2),
+                  G.t("ui.hash_range", common - 1, len(data) - 1, tail + 1)])
+        dialog.next_btn.invoke()
+        tail_rows = dialog.excerpt.cget("text").splitlines()
+        check("%s: navigation into the joined tail shows bytes through EOF" % lang,
+              dialog.selected_offset == common - 1 and "--" in tail_rows[2]
+              and dialog.range_label.cget("text") == G.t(
+                  "ui.range_position", 2, 2, common-1, len(data)-1, tail+1))
+        jump("@0x%X" % (len(data)-1))
+        check("%s: final extra byte selects its tail range" % lang,
+              dialog.selected_offset == common-1 and not dialog.jump_error.winfo_manager())
+        _, reversed_result = G.compare_local_files([twin, source], threading.Event())
+        check("%s: reversing unequal files identifies the tail on file 2" % lang,
+              reversed_result.splitlines() == [
+                  G.t("ui.hash_sizes", common, len(data)), overlap,
+                  G.t("ui.hash_extra_bytes", 2, common, tail)])
+        compare(data)
+        check("%s: identical contents report matching hashes" % lang,
+              dialog.status.get() == G.t("ui.hash_match") and dialog.hashes[1].get() == digest)
+        with patch.object(dialog, "refresh") as restarted:
+            app.compare_btn.invoke()
+            check("%s: returning to an open comparison keeps the pair and its result" % lang,
+                  app._comparison is dialog and dialog.paths[1].get() == twin
+                  and not restarted.called and dialog.status.get() == G.t("ui.hash_match"))
+        if app.operation.get() == "write":
+            app.path.set(twin)
+            app.compare_btn.invoke()
+            dialog = app._comparison
+            wait()
+            check("%s: new workspace source is compared against the existing second path" % lang,
+                  [p.get() for p in dialog.paths] == [twin, twin]
+                  and dialog.status.get() == G.t("ui.hash_same_file"))
+            app.path.set(source)
+            app.compare_btn.invoke()
+            dialog = app._comparison
+            wait()
+        check("%s: matching pair leaves no previous excerpt or offset action" % lang,
+              not dialog.excerpt.cget("text") and not dialog.excerpt.winfo_manager()
+              and not dialog.offset_btn.winfo_manager() and dialog.selected_offset is None)
+        original_signature = G.image_signature
+        checks = 0
+
+        def replace_during_compare(path):
+            nonlocal checks
+            if path == twin:
+                checks += 1
+                if checks == 2:
+                    replacement = twin + ".new"
+                    with open(replacement, "wb") as stream:
+                        stream.write(data)
+                    os.replace(replacement, twin)
+            return original_signature(path)
+
+        with patch.object(G, "image_signature", side_effect=replace_during_compare):
+            hashes, verdict = G.compare_local_files([source, twin], threading.Event())
+        check("%s: replacement before reporting invalidates comparison" % lang,
+              hashes == [digest, ""] and G.t("ui.hash_changed") in verdict)
+        with patch.object(dialog, "clipboard_clear") as clear, patch.object(
+                dialog, "clipboard_append") as append:
+            dialog.buttons[3].invoke()
+            check("%s: external replacement blocks stale copy without clearing clipboard" % lang,
+                  not clear.called and not append.called
+                  and dialog.status.get() == G.t("ui.hash_stale")
+                  and all(not value.get() for value in dialog.hashes + dialog.checksums))
+        with patch.object(G.filedialog, "askopenfilename") as pick:
+            dialog.recheck.invoke()
+            wait()
+            check("%s: recheck uses the same paths without reopening a picker" % lang,
+                  not pick.called and dialog.status.get() == G.t("ui.hash_match"))
+        with open(twin, "wb") as stream:
+            stream.write(bytes([data[0] ^ 1]) + data[1:])
+        deadline = time.monotonic() + 4
+        while dialog.status.get() != G.t("ui.hash_stale") and time.monotonic() < deadline:
+            dialog.update()
+            time.sleep(0.02)
+        check("%s: displayed match expires when a file changes at the same size" % lang,
+              dialog.status.get() == G.t("ui.hash_stale")
+              and all(dialog.buttons[i].instate(["disabled"]) for i in (1, 3)))
+        dialog.recheck.invoke()
+        wait()
+        check("%s: recheck finds the new difference without changing paths" % lang,
+              dialog.status.get() == G.t("ui.hash_differ", 1, 0))
+        changed[-1] = data[-1] ^ 1
+        changed[:-1] = data[:-1]
+        compare(changed)
+        rows = dialog.excerpt.cget("text").splitlines()
+        check("%s: last differing byte fits exactly at the end of both rows" % lang,
+              rows[0] == G.t("ui.hash_hex", len(data) - 1)
+              and rows[1].endswith(f"[{data[-1]:02X}]")
+              and rows[2].endswith(f"[{changed[-1]:02X}]") and "--" not in rows[1])
+        os.unlink(twin)
+        with patch.object(dialog, "clipboard_clear") as clear, patch.object(
+                dialog, "clipboard_append") as append:
+            dialog.offset_btn.invoke()
+            check("%s: removed input hides the offset and preserves clipboard contents" % lang,
+                  not clear.called and not append.called and not dialog.offset_btn.winfo_manager()
+                  and dialog.selected_offset is None and not dialog.excerpt.cget("text")
+                  and not dialog.excerpt.winfo_manager())
+
+        compare(data)
+        with patch.object(dialog, "clipboard_clear"), patch.object(
+                dialog, "clipboard_append") as put:
+            dialog.buttons[3].invoke()
+            check("%s: copy supplies the entire selected digest" % lang,
+                  put.call_args.args == (digest,))
+        os.unlink(twin)
+        dialog.refresh()
+        wait()
+        check("%s: missing comparison file clears its hash and previous match" % lang,
+              not dialog.hashes[1].get() and not dialog.checksums[1].get()
+              and dialog.checksums[0].get() and G.t("ui.hash_file", 2) in dialog.status.get())
+        # Making a hard link changes the inode change time. Keep the original
+        # selected image intact for the workspace checks that follow.
+        with open(twin, "wb") as stream:
+            stream.write(data)
+        deadline = time.monotonic() + 5
+        while dialog.status.get() != G.t("ui.hash_match") and time.monotonic() < deadline:
+            dialog.update()
+            time.sleep(0.02)
+        check("%s: restored comparison file automatically refreshes both rows" % lang,
+              dialog.status.get() == G.t("ui.hash_match")
+              and all(value.get() == digest for value in dialog.hashes)
+              and all(value.get() for value in dialog.checksums)
+              and all(dialog.buttons[i].instate(["!disabled"]) for i in (1, 3)))
+        dialog.paths[0].set(twin)
+        for name, link in (("same path", None), ("hard link", os.link), ("symlink", os.symlink)):
+            alias = twin
+            if link:
+                alias = os.path.join(directory, name)
+                try:
+                    link(twin, alias)
+                except OSError as exc:
+                    if link == os.symlink and getattr(exc, "winerror", None) == 1314:
+                        continue  # Windows requires Developer Mode or the link privilege.
+                    raise
+            with patch.object(G.filedialog, "askopenfilename", return_value=alias):
+                dialog.pick(1)
+            wait()
+            check("%s: %s is identified as the same file" % (lang, name),
+                  dialog.status.get() == G.t("ui.hash_same_file"))
+        long_path = os.path.join(directory, "long-folder-" * 15, "missing-image.bin")
+        with patch.object(G.filedialog, "askopenfilename", return_value=long_path):
+            dialog.pick(1)
+        wait()
+        check("%s: long missing path stays selectable and error identifies its row" % lang,
+              dialog.path_entries[1].get() == long_path
+              and dialog.path_entries[1].instate(["readonly"])
+              and G.t("ui.hash_file", 2) in dialog.status.get()
+              and long_path not in dialog.status.get())
+        dialog.paths[0].set("")
+        dialog.refresh()
+        wait()
+        check("%s: missing file with no successful row still waits for recovery" % lang,
+              G.t("ui.hash_retry_changed") in dialog.status.get()
+              and dialog.watch_id is not None and not any(value.get() for value in dialog.hashes))
+        os.makedirs(os.path.dirname(long_path))
+        os.rename(twin, long_path)
+        deadline = time.monotonic() + 5
+        while not dialog.hashes[1].get() and time.monotonic() < deadline:
+            dialog.update()
+            time.sleep(0.02)
+        check("%s: sole restored file gets a current hash and checksum" % lang,
+              dialog.hashes[1].get() == digest and dialog.checksums[1].get()
+              and dialog.buttons[3].instate(["!disabled"])
+              and G.t("ui.hash_retry_changed") not in dialog.status.get())
+    dialog.destroy()
+
+
+def check_saved_files(app, folder, lang):
+    # A pre-existing target may survive a failed atomic replacement. It must never
+    # be offered as a newly saved dump.
+    target = os.path.join(folder, "read output.bin")
+    with open(target, "wb") as f:
+        f.truncate(G.K.FLASH_SIZE)
+    failed = dict(event="result", what="read", ok=False, reason="output_error", path=target)
+    deliver_verdict(app, [failed], 1)
+    check("%s: failed save does not expose an older output file" % lang,
+          not app.saved_row.winfo_manager())
+
+    def start(writing=False):
+        app.last_was_write = writing
+        with patch.object(app, "power_cycle_prompt", return_value=True), patch.object(
+                G.threading, "Thread"):
+            app.run(["openm74"], "offline GUI check")
+
+    start()
+    result = dict(event="result", what="read", ok=True, bytes=G.K.FLASH_SIZE,
+                  path=target, sha256="test")
+    deliver_verdict(app, [result], 0)
+    check("%s: completed read offers the exact reported path" % lang,
+          app.saved_name.get() == target and app.saved_btn.cget("text") == G.t("ui.folder_dump"))
+    check_file_comparison(app, target, lang)
+    with patch.object(G, "reveal_file") as launch:
+        launch.return_value.poll.return_value = 0
+        app.saved_btn.invoke()
+        check("%s: reveal uses the completed read path" % lang, launch.call_args.args == (target,))
+    with patch.object(G, "reveal_file", side_effect=OSError("test")), patch.object(
+            G.messagebox, "showerror") as error:
+        app.saved_btn.invoke()
+        check("%s: file-manager launch error includes the saved path" % lang,
+              target in error.call_args.args[1])
+    start()
+    check("%s: new operation clears prior saved action" % lang, not app.saved_row.winfo_manager())
+    part = target + ".1.part"
+    with open(part, "wb") as f:
+        f.write(b"part")
+    deliver_verdict(app, [dict(result, ok=False, short_by=10, path=part, bytes=4)], 1)
+    check("%s: incomplete capture offers its actual partial file" % lang,
+          app.saved_name.get() == part and app.saved_btn.cget("text") == G.t("ui.folder_partial"))
+    app.compare_btn.invoke()
+    existing = app._comparison
+    os.unlink(part)
+    with patch.object(G.messagebox, "showerror") as error:
+        app.compare_btn.invoke()
+        check("%s: unavailable saved source keeps the existing comparison window" % lang,
+              error.called and existing.winfo_exists() and existing is app._comparison)
+    existing.destroy()
+    start(writing=True)
+    backup = os.path.join(folder, "backup 2.bin")
+    os.rename(target, backup)
+    deliver_verdict(app, [dict(result, event="stage", stage="backup-saved", path=backup),
+                          dict(event="result", what="write", ok=False, wrote_nothing=True)], 1)
+    check("%s: backup remains available after failed write" % lang,
+          app.saved_name.get() == backup and app.saved_btn.cget("text") == G.t("ui.folder_backup"))
+    os.unlink(backup)
+    with patch.object(G, "reveal_file") as launch, patch.object(G.messagebox, "showerror") as error:
+        app.saved_btn.invoke()
+        check("%s: removing the file hides the action and explains why" % lang,
+              not launch.called and not app.saved_row.winfo_manager() and error.called)
+
+
+example_file = "/tmp/my file.bin"
+for platform, command in (("darwin", ["open", "-R", example_file]),
+                          ("win32", ["explorer.exe", "/select,", os.path.normpath(example_file)]),
+                          ("linux", ["xdg-open", "/tmp"])):
+    with patch.object(G.sys, "platform", platform), patch.object(G.subprocess, "Popen") as launch:
+        G.reveal_file(example_file)
+        check("%s: opens the containing folder without a shell" % platform,
+              launch.call_args.args == (command,) and not launch.call_args.kwargs)
+
+
+def check_offline_trial(lang):
+    from prepare_usability_trial import prepare_trial
+    with tempfile.TemporaryDirectory() as directory, patch(
+            "serial.tools.list_ports.comports") as ports, patch.object(
+            G.K, "main") as engine, patch.object(G.messagebox, "showinfo") as info, patch.object(
+            G.messagebox, "showerror") as error:
+        card = prepare_trial(directory)
+        record = G.job_record.load_record(card)
+        host = tk.Toplevel(root)
+        host.withdraw()
+        app = G.App(host, offline=True, record_dir=directory)
+        try:
+            app.refresh_ports()
+            app.port.set("SIMULATED")
+            app.start_operation()
+            app.run([], "unused")
+            app.rebuild()
+            app.refresh_btn.invoke()
+            check("%s: offline survives rebuild with no port scans or operations" % lang,
+                  not ports.called and not engine.called and not app.port_name()
+                  and app.start_btn.instate(["disabled"]) and not app.start_btn.winfo_manager()
+                  and app.identity.get() == G.t("offline.info") and app.record_dir == directory)
+            app.path.set(os.path.join(directory, "short.bin"))
+            check("%s: a short image is identified locally" % lang,
+                  G.t("dl.wrong_size", G.K.FLASH_SIZE, 4096) in app.file_info.get())
+            app.path.set(record["image"]["path"])
+            wait_preview(app, host)
+            check("%s: synthetic data cannot become a reviewed image" % lang,
+                  G.t("record.trial_only") in app.file_info.get() and app._preview_image is None)
+            window = app.history()
+            host.update()
+            body = window.text.get("1.0", "end")
+            check("%s: a later refusal does not cancel an earlier interruption" % lang,
+                  G.t("record.trial") in body and G.t("record.previous") in body
+                  and G.t("record.target_changed") in body and G.t("record.boot_changed") in body
+                  and record["attempts"][1]["boot_sha256"] in body)
+            window.attach_btn.invoke()
+            check("%s: offline files checked without selecting resume" % lang,
+                  info.called and G.t("record.checked") in info.call_args.args[1]
+                  and not app.resume.get() and app.record_selection is None)
+            output = card.with_suffix(".txt")
+            with patch.object(G.filedialog, "asksaveasfilename", return_value=str(output)):
+                window.export_btn.invoke()
+            portable = output.read_text(encoding="utf-8")
+            check("%s: training report identifies both attempts without local paths" % lang,
+                  G.t("record.trial") in portable and directory not in portable
+                  and record["original_backup"]["sha256"] in portable
+                  and record["attempts"][1]["backup"]["sha256"] in portable)
+            os.unlink(record["original_backup"]["path"])
+            window.attach_btn.invoke()
+            check("%s: missing training backup blocks file confirmation" % lang,
+                  error.called and G.t("record.backup_unavailable") in error.call_args.args[1]
+                  and not engine.called and not ports.called)
+        finally:
+            host.after_cancel(app._drain_id)
+            if app.logfh:
+                app.logfh.close()
+            host.destroy()
+
+
 was = i18n.get_lang()
 for lang in i18n.LANGS:
     i18n.set_lang(lang)
     try:
         w = tk.Toplevel(root)
         w.withdraw()
-        a = G.App(w)
+        with patch.object(G, "load_config", return_value={"resume": True}):
+            a = G.App(w)
+        check("%s: a legacy resume preference cannot arm a new window" % lang, not a.resume.get())
         hw = a.help_window()
         w.update()
         titles = [i18n.HELP_TITLES[k][lang] for k, _ in i18n.HELP]
@@ -435,6 +1119,141 @@ for lang in i18n.LANGS:
             a.start_btn.invoke()
             check("%s: the action button invokes the selected operation" % lang,
                   write.call_count == 1 and not read.called)
+        with patch("serial.tools.list_ports.comports", return_value=[]):
+            a.refresh_ports()
+        with patch.object(G.messagebox, "showerror") as error, patch.object(
+                G.messagebox, "askokcancel") as confirm:
+            a.do_write()
+            check("%s: missing port is explained before write confirmation" % lang,
+                  G.t("dl.no_adapter") in error.call_args.args[1] and not confirm.called)
+        adapter = SimpleNamespace(device="TEST1", description="Simulated", vid=None, pid=None)
+        with patch("serial.tools.list_ports.comports", return_value=[adapter]):
+            a.refresh_ports()
+            check("%s: an unselected port has a selection hint" % lang,
+                  a.status.get() == G.t("st.pick_port"))
+            a.port_box.current(0)
+            check("%s: selecting a port clears the missing-adapter status" % lang,
+                  a.status.get() == G.t("st.ready"))
+        with tempfile.TemporaryDirectory() as tmp:
+            source = os.path.join(tmp, "source.bin")
+            dest = os.path.join(tmp, "capture.bin")
+            with patch.object(G.messagebox, "showerror") as error, patch.object(
+                    G.messagebox, "askokcancel") as confirm, patch.object(a, "run") as run:
+                prior_port = a.port.get()
+                a.port.set("")
+                invalid = ((source, "ui.image_not_found"), (tmp, "ui.image_is_folder"))
+                for selected, reason in invalid:
+                    a.path.set(selected)
+                    a.do_write()
+                    check("%s: %s explained before adapter selection" % (lang, reason),
+                          a.file_info.get() == G.t(reason)
+                          and G.t(reason) in error.call_args.args[1]
+                          and G.t("dl.no_adapter") in error.call_args.args[1]
+                          and not confirm.called and not run.called)
+                a.port.set(prior_port)
+                with patch.object(G.os, "stat", side_effect=PermissionError()):
+                    a.path.set(source)
+                    check("%s: inaccessible file path has a distinct reason" % lang,
+                          a.file_info.get() == G.t("ui.image_no_access"))
+                if hasattr(os, "mkfifo"):
+                    fifo = os.path.join(tmp, "pipe")
+                    os.mkfifo(fifo)
+                    a.path.set(fifo)
+                    check("%s: named pipe rejected before reading" % lang,
+                          a.file_info.get() == G.t("ui.image_not_regular")
+                          and a._preview_key is None)
+            with open(source, "wb") as image:
+                image.truncate(32)
+                a.path.set(source)
+                check("%s: wrong image size is visible before confirmation" % lang,
+                      a.file_info.get() == G.t("dl.wrong_size", G.K.FLASH_SIZE, 32))
+                image.truncate(G.K.FLASH_SIZE)
+            a.update_operation()
+
+            with patch.object(G.os, "open", side_effect=PermissionError()):
+                a.start_preview()
+                wait_preview(a, w)
+            a.port.set("")
+            with patch.object(G.messagebox, "showerror") as error, patch.object(a, "run") as run:
+                denied = G.t("ui.image_no_access") in a.file_info.get()
+                a.do_write()
+                check("%s: a readable path with denied file contents blocks and retries" % lang,
+                      denied and G.t("ui.image_no_access") in error.call_args.args[1]
+                      and G.t("dl.no_adapter") in error.call_args.args[1]
+                      and not run.called and a._preview_result is None)
+            a.port.set(prior_port)
+            wait_preview(a, w)
+            check_file_comparison(a, source, lang)
+            check("%s: unidentified checksum shown before hardware access" % lang,
+                  G.t("ui.file_checksum_unknown") in a.file_info.get())
+            check_record_review(a, source, tmp, lang)
+            with patch.object(a, "outdir", os.path.join(tmp, "missing", "folder")), patch.object(
+                    G.messagebox, "showerror") as error, patch.object(
+                    G.messagebox, "askokcancel") as confirm, patch.object(
+                    a, "power_cycle_prompt") as power:
+                a.do_write()
+                check("%s: inaccessible backup blocks before confirmation or power" % lang,
+                      not confirm.called and not power.called
+                      and error.call_args.args[0] == G.t("ui.blocking")
+                      and a.outdir in error.call_args.args[1]
+                      and G.t("ui.warnings") in error.call_args.args[1])
+            with patch.object(a, "_preview_result", "ui.file_checksum_match"), patch.object(
+                    a.force_ecu, "get", return_value=True), patch.object(
+                    G.messagebox, "askokcancel", return_value=False) as confirm:
+                a.do_write()
+                detail = confirm.call_args.args[1]
+                check("%s: confirmed checksum stays visible alongside the override warning" % lang,
+                      G.t("ui.file_checksum_match") in detail
+                      and G.t("ui.override_warning") in detail)
+            replacement = os.path.join(tmp, "replacement.bin")
+            with open(replacement, "wb") as image:
+                image.truncate(G.K.FLASH_SIZE)
+            os.replace(replacement, source)
+            with patch.object(G.messagebox, "askokcancel") as confirm, patch.object(
+                    G.messagebox, "showerror") as blocked:
+                a.do_write()
+                check("%s: replacing a file invalidates its old verdict" % lang,
+                      blocked.called and not confirm.called and a.start_btn.instate(["disabled"]))
+            wait_preview(a, w)
+            check_pending_preview_switch(a, w, source, replacement, lang)
+            def replace_at_prompt(src=replacement, dst=source):
+                os.replace(src, dst)
+                return True
+
+            with patch.object(G.messagebox, "askokcancel", return_value=True), patch.object(
+                    a, "power_cycle_prompt", side_effect=replace_at_prompt), patch.object(
+                    G.messagebox, "showerror") as error, patch.object(
+                    G.threading, "Thread") as worker:
+                a.do_write()
+                check("%s: replacing the image during the power prompt prevents startup" % lang,
+                      not a.busy and not worker.called and a._preview_result is None
+                      and error.call_args.args[1] == G.t("ui.file_changed"))
+            a.read_btn.invoke()
+            with patch.object(G.filedialog, "asksaveasfilename", return_value=tmp), patch.object(
+                    a, "power_cycle_prompt") as power, patch.object(
+                    G.messagebox, "showerror") as error:
+                a.do_read()
+                check("%s: invalid read destination blocks before power" % lang,
+                      not power.called and error.call_args.args[1] == G.t("ui.read_target_blocked",
+                                                                          os.path.realpath(tmp)))
+            with patch.object(G.filedialog, "asksaveasfilename", return_value=dest), patch.object(
+                    a, "power_cycle_prompt", return_value=False):
+                a.do_read()
+            check("%s: cancelling read setup preserves both file choices" % lang,
+                  a.read_output == "" and a.path.get() == source)
+            with patch.object(G.filedialog, "asksaveasfilename", return_value=dest), patch.object(
+                    a, "power_cycle_prompt", return_value=True), patch.object(
+                    G.threading, "Thread") as thread:
+                a.do_read()
+                argv = thread.call_args.kwargs["args"][0]
+                check("%s: GUI requests a read record in its history folder" % lang,
+                      argv[argv.index("--read-record-dir") + 1] == a.outdir)
+            check("%s: read displays its chosen destination and locks port refresh" % lang,
+                  a.busy and a.file_info.get() == dest and a.refresh_btn.instate(["disabled"]))
+            check_saved_files(a, tmp, lang)
+            a.write_btn.invoke()
+            check("%s: reading preserves the selected write source" % lang,
+                  a.path.get() == source and a.refresh_btn.instate(["!disabled"]))
         w.deiconify()
         w.update()
         action_bottom = a.start_btn.winfo_rooty() + a.start_btn.winfo_height()
@@ -493,6 +1312,7 @@ for lang in i18n.LANGS:
             pass
         hw.destroy()
         w.destroy()
+        check_offline_trial(lang)
     except Exception as e:
         check("%s: window builds" % lang, False, "%s: %s" % (type(e).__name__, e))
 i18n.set_lang(was)

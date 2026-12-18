@@ -50,13 +50,65 @@ cannot be checked. Both carry `field` and `p0601` (the image's own monitor mask:
 when the image is the ECU after this write rather than a file. Those lines are not in the capture above, which was taken
 on hardware before they existed.
 
-Four kinds, and the vocabulary is deliberately tiny so it can stay still: `stage` for a
-coarse milestone, `progress` with `done`/`total`/`unit`, `problem` for something survivable
-worth surfacing, and `result` for the outcome of a phase that can pass or fail.
+The default stream has four event types. A `stage` marks a milestone, `progress` includes
+`done`/`total`/`unit`, a `problem` records a warning and a `result` describes a phase.
 
-**The verdict rule, which matters more than the schema:** an operation succeeded *iff* at
-least one `result` arrived and none of them said `ok: false`. **Absence of results is not
-success** — that is the case where the run died before finishing anything.
+**Job outcome.** With `--progress json --job-summary` a standard `--oneshot`, `--mon-read`,
+`--flash` or `--write` job adds a final `summary` event. The same dictionary is available
+as `session.outcome`. Reject missing results, any failed phase and a nonzero process exit.
+A read needs a successful `read` result. A write needs a successful `write` result and,
+in `reliable` mode, a subsequent successful `verify` result. A lost stream or missing
+requested summary leaves the caller without a confirmed outcome.
+
+| Field | Interpretation |
+|---|---|
+| `status` | `read_complete`, `partial_capture`, `read_incomplete`, `write_complete`, `write_refused` or `write_incomplete` |
+| `ok`, `exit_code` | Job verdict and engine exit status. Check the process exit as well |
+| `verification` | `sector_checksum` for successful fast writes, `final_byte_readback` for successful reliable writes, otherwise `null` |
+| `scope`, `backup`, `last_checked_sector` | Requested write region, saved backup details and the last sector with recorded progress, when available |
+| `written`, `skipped`, `unmapped_addresses`, `unmapped_regions`, `unplaced_bytes`, `boot_differences` | Review these even after success. Preserved or absent regions can differ from the input file |
+| `reference_status`, `path`, `short_by` | Read comparison, saved capture and missing byte count when available |
+
+The summary can contain local paths. Review it before sharing. It does not authorise a restart.
+
+### Read history
+
+The GUI supplies `--read-record-dir DIR` for `--oneshot`. The CLI flag is optional.
+After a nonempty synchronized capture is saved, the [history module](../src/openm74/read_record.py)
+atomically creates `openm74-read-<uuid>.json`. The record contains local paths,
+lengths, SHA-256 digests and the session outcome. It contains no firmware bytes.
+Success adds `read_record_path` to the outcome and emits `stage=read-record`
+with a `path` field. Failure reports `kind=read_record` and
+`read_record_error=record_io` while preserving the original exit code.
+There is no record for `--mon-read` or unsynchronized fragments.
+
+Check `bytes`, `requested_bytes`, `flash_bytes` and `outcome_status` separately.
+With a positive `--limit` the reference comparison uses a prefix as long as the
+actual capture. The record includes `compared_bytes` and `compared_sha256`
+alongside the entire reference digest. History verifies both complete files
+before opening the pair. Read records are excluded from write continuation.
+
+### Full-image write records
+
+A backed-up `--flash` emits a `stage` named `job-record` with a local `path` under
+`--backup-dir`. The caller can also read `session.record_path` and the optional
+`record_path` field of the summary. An unfinished record can describe an active
+operation. Only the last durable phase and confirmed sectors are known after a crash.
+
+For a continuation, require `--continue-job PATH`, `--yes` and `--confirm-same-ecu`.
+The GUI binds `session.reviewed_record` to the absolute path and lowercase SHA-256
+of the reviewed file. The engine checks them under a writer lock. Before the first
+erase of each attempt it verifies the original backup on disk. An identity match does not prove physical continuity.
+The sibling `.lock` file may remain after exit. Its existence alone says nothing
+about whether a writer is active.
+
+A failure to persist the final outcome adds `record_error` to the summary and
+emits a `problem` of kind `job_record`. Keep the engine verdict separate.
+The local JSON contains paths and diagnostic detail. For handover, export a new
+text file from the GUI. The [report](../src/openm74/job_report.py) selects only
+known evidence and labels missing results as unconfirmed.
+
+### Process exit
 
 **The process exit status agrees with it**: zero only when the job it was asked to do
 succeeded. It used to be zero for every outcome, so
@@ -145,6 +197,9 @@ looks like a corrupt download.
 ```
 uv run python tests/test_monitor_offline.py    # blob vs assembler, patch sites, gate, framing
 uv run python tests/test_monitor_fakeecu.py    # end-to-end against a simulated ECU
+uv run python tests/test_session.py            # session lifetime, cancellation and file I/O
+uv run python tests/test_usability_trial.py    # offline training files and write refusal
+uv run python tests/test_job_report.py         # handover, privacy and invalid records
 uv run python tests/test_checksum.py           # ROM checksum arithmetic, reserved sector
 uv run python tools/check_checksum_corpus.py   # checksum + P0601 mask on 120 images; skips without them
 uv run python tools/check_gui_platform.py      # the GUI's platform assumptions, on this OS

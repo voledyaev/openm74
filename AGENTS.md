@@ -60,6 +60,8 @@ uv run python tests/test_monitor_offline.py     # blob vs assembler, patch sites
 uv run python tests/test_monitor_fakeecu.py     # end-to-end against a simulated ECU
 uv run python tests/test_checksum.py            # ROM checksum arithmetic, reserved sector
 uv run python tests/test_session.py             # failures, session I/O, signal cleanup
+uv run python tests/test_job_report.py          # read and write reports, privacy
+uv run python tests/test_usability_trial.py     # offline training files and write refusal
 uv build                                       # sdist and wheel
 uv run python tools/check_package.py            # isolated wheel install and resources
 uv run python tools/check_checksum_corpus.py    # checksum + P0601 mask on 120 factory images; skips cleanly without them
@@ -171,6 +173,10 @@ current when project decisions change. Talk to the user in Russian; retain the e
 language of source files and documentation. Preserve hand-laid-out comments: there is no
 automatic formatter; Ruff configuration in `pyproject.toml` is intentional.
 
+See [docs/PRODUCT.md](docs/PRODUCT.md) for the product boundary, operator workflow and
+acceptance tasks. Keep the baseline and proposed work distinct. Update both languages
+when a task changes status, then run the documentation parity check.
+
 The user wants to develop this project into professional software for auto repair shops.
 That is a product direction, not an approved implementation plan. The current implementation
 is a K-line ROM-BSL tool; soldering a missing L9637D onto a board is a DIY bench workaround,
@@ -236,8 +242,8 @@ local context or the user without adding private provenance to this repository.
 
 ### Known follow-up work
 
-* CAN/firmware research is paused at the offline milestone. See the checkpoint below
-  and `docs/RESEARCH.md` before interpreting any older investigation follow-up.
+* CAN remains at the offline milestone. The storage-field follow-up and remaining
+  evidence gaps are in `docs/RESEARCH.md`.
 * `docs/ECU_SUPPORT.md` records actual image/hardware coverage. Mikas and Marelli remain
   unverified candidates; matching silicon or loader bytes do not establish support.
 
@@ -300,12 +306,13 @@ blue pins on a rounded graphite background. Keep it reproducible in
 The mark uses paths rather than platform fonts. Inspect small taskbar sizes as well
 as the large master when changing it.
 
-## Offline CAN research: paused milestone
+## Offline CAN and firmware research
 
-As of 2026-10-27, the user has paused further CAN/firmware reverse engineering at the
-offline milestone. Focus on maintaining the working K-line product. Do not resume an
-open-ended disassembly campaign from older follow-up notes. Resume when the user asks;
-ECU/CAN/serial operations still require their own explicit authorization.
+The December 2026 offline follow-up identified the direct one-byte RAM comparison
+at the previously unresolved storage-field instruction boundary on the reviewed
+I444GI04. See `tools/check_storage_field_opcode.py` and the archived evidence.
+Field meaning and hardware behaviour remain unverified. ECU/CAN/serial operations
+require their own explicit authorization.
 
 Start at [docs/RESEARCH.md](docs/RESEARCH.md) for the evidence index, reproduction commands,
 remaining questions and restart gates. Detailed findings remain in docs/CAN_LOADER.md;

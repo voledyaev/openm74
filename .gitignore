@@ -2,19 +2,20 @@
 # A dump is one specific vehicle's calibration and adaptation data: not ours to publish,
 # and useless to anybody else.  The tests build their own synthetic image instead.
 #
-# The last two rules are REDUNDANT with *.bin and stay anyway.  Everything this tool writes
-# is a .bin, so the pattern already covers them -- but the negations that re-admit the stage
-# blobs are exactly the kind of line a later edit widens, and a vehicle dump reaching a
-# public repository is the one mistake here with no undo.
+# Only the reviewed loader stages belong in source control.
 *.bin
 !stages/*.bin
 !src/openm74/stages/*.bin
 m74_backup_*
 m74_selftest_*
-# A .part file is HALF a dump, which is worse rather than better: --oneshot keeps a short
-# read as <out>.part and --stitch writes through one, so a cancelled read leaves real
-# vehicle flash in the working directory under a name *.bin does not match.
+# Short captures and interrupted atomic writes can contain vehicle data.
 *.part
+.openm74-*
+
+# Local session records contain absolute paths and unit-specific evidence.
+openm74-job-*.json
+openm74-job-*.json.lock
+openm74-read-*.json
 
 # The GUI keeps its log beside itself, which is this directory when it runs from a checkout.
 openm74_log.txt

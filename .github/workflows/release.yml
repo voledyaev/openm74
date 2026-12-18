@@ -22,6 +22,18 @@ permissions:
   contents: write             # needed to create the Release and upload to it
 
 jobs:
+  security-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.3
+      - run: uv sync --locked --python 3.15
+      - name: Audit locked Python dependencies
+        run: uv run --with pip-audit pip-audit --path .venv/lib/python3.15/site-packages --skip-editable
+
   build:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -35,18 +47,14 @@ jobs:
         os: [windows-latest, macos-latest, ubuntu-22.04]
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.2.0
-      # macOS runners resolve `uv sync` to a Homebrew python that is built WITHOUT Tk --
-      # `import tkinter` dies on `No module named '_tkinter'` -- and there is no apt-style
-      # package to add it to that interpreter.  A uv-managed CPython carries its own Tk (9.0
-      # as of 3.14.8) and works: MEASURED, tools/check_gui_platform.py passes on it on macOS.
-      # macOS ONLY: on Linux the same Tk 9.0 cannot see the system fonts, and the reasoning
-      # for that is at the bottom of pyproject.toml.
+      - uses: astral-sh/setup-uv@v10.3.3
+      # Use managed CPython on macOS for its bundled Tk. On Linux use the
+      # distribution's Tk for font discovery, as described in pyproject.toml.
       - name: macOS needs an interpreter that has Tk at all
         if: runner.os == 'macOS'
         run: |
-          uv python install 3.14
-          echo "UV_PYTHON=3.14" >> "$GITHUB_ENV"
+          uv python install 3.15
+          echo "UV_PYTHON=3.15" >> "$GITHUB_ENV"
       - name: Linux prerequisites for tests and the application build
         if: runner.os == 'Linux'
         run: |
@@ -62,6 +70,9 @@ jobs:
           uv run python tests/test_monitor_fakeecu.py
           uv run python tests/test_checksum.py
           uv run python tests/test_session.py
+          uv run python tests/test_job_report.py
+          uv run python tests/test_usability_trial.py
+          uv run python tools/check_docs_parity.py
 
       # Three system packages, none of them a Python dependency and so none of them in
       # uv.lock.  MEASURED, in an ubuntu-22.04 container: `uv sync` resolves to the
@@ -92,7 +103,7 @@ jobs:
           if-no-files-found: ignore
 
   publish:
-    needs: build
+    needs: [build, security-audit]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
