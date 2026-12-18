@@ -37,9 +37,12 @@ def _regular(path, publishing_alias=None):
             raise ValueError("file was replaced while being opened")
         yield stream, opened
         final = os.lstat(path)
+        # Compare timestamps from the same API. On Windows, lstat and fstat
+        # can disagree about times even for a single unchanged file.
         if (not os.path.samestat(opened, final) or not safe_links(final)
-                or final.st_size != opened.st_size or final.st_mtime_ns != opened.st_mtime_ns
-                or final.st_ctime_ns != opened.st_ctime_ns):
+                or final.st_size != opened.st_size or final.st_size != initial.st_size
+                or final.st_mtime_ns != initial.st_mtime_ns
+                or final.st_ctime_ns != initial.st_ctime_ns):
             raise ValueError("file changed while being read")
 
 

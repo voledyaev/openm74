@@ -883,14 +883,19 @@ def range_samples(signatures, offset):
         path = signature[0]
         with os.fdopen(os.open(path, flags), "rb", buffering=0) as stream:
             info = os.fstat(stream.fileno())
-            if (not stat.S_ISREG(info.st_mode) or
-                    (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-                    != signature[1:]):
+            # Windows can report different timestamps via stat and fstat. Check
+            # identity across APIs, then compare timestamps within each API.
+            if (not stat.S_ISREG(info.st_mode)
+                    or (info.st_dev, info.st_ino, info.st_size) != signature[1:4]
+                    or image_signature(path) != signature):
                 raise ValueError(t("ui.hash_stale"))
             size = max(0, min(signature[3], offset+5) - start)
             stream.seek(start)
             data = stream.read(size)
-            if len(data) != size:
+            after = os.fstat(stream.fileno())
+            if (len(data) != size or after.st_size != info.st_size
+                    or after.st_mtime_ns != info.st_mtime_ns
+                    or after.st_ctime_ns != info.st_ctime_ns):
                 raise ValueError(t("ui.hash_stale"))
             samples.append(data)
     if any(image_signature(sig[0]) != sig for sig in signatures):
@@ -1124,6 +1129,7 @@ class FileComparison(tk.Toplevel):
         self.watch_id = None
         self.reviewed = None
         self.failed_paths = []
+        self.range_index = None
         self.export_pending = None
         self.export_results = queue.Queue()
         for i in range(2):
@@ -1136,7 +1142,7 @@ class FileComparison(tk.Toplevel):
             choose.grid(row=row, column=2, padx=8)
             self.buttons.append(choose)
             ttk.Label(self, text="SHA-256").grid(row=row+1, column=0, padx=8)
-            ttk.Entry(self, textvariable=self.hashes[i], width=65, font=MONO_FAMILY,
+            ttk.Entry(self, textvariable=self.hashes[i], width=65, font=(MONO_FAMILY, 10),
                       state="readonly").grid(row=row+1, column=1, sticky="ew")
             copy = ttk.Button(self, text=t("ui.copy"), command=lambda n=i: self.copy_hash(n))
             copy.grid(row=row+1, column=2, padx=8)
@@ -1147,7 +1153,7 @@ class FileComparison(tk.Toplevel):
                 row=row+2, column=1, columnspan=2, sticky="w", padx=(0, 8))
         ttk.Label(self, textvariable=self.status, wraplength=520, justify="left").grid(
             row=6, column=0, columnspan=3, padx=8, pady=8)
-        self.excerpt = ttk.Label(self, font=MONO_FAMILY, justify="left")
+        self.excerpt = ttk.Label(self, font=(MONO_FAMILY, 10), justify="left")
         self.excerpt.grid(row=7, column=0, columnspan=3, sticky="w", padx=8, pady=(0, 8))
         self.excerpt.grid_remove()
         ttk.Label(self, text=t("ui.hash_scope"), wraplength=520).grid(
@@ -1156,7 +1162,6 @@ class FileComparison(tk.Toplevel):
         actions.grid(row=9, column=0, columnspan=3, pady=(0, 8))
         self.recheck = ttk.Button(actions, text=t("ui.hash_recheck"), command=self.refresh)
         self.recheck.grid(row=0, column=0, padx=4)
-        self.range_index = None
         self.range_position = 0
         self.selected_end = None
         self.selected_offset = None

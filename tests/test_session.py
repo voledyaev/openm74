@@ -322,6 +322,22 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(linked.exception.code, "capture_unavailable")
         K.read_record.verify_capture(row, moved)
 
+    def test_receipt_checks_changes_within_one_timestamp_source(self):
+        path = self.record_capture(b"data", 4)
+        actual = os.fstat
+
+        def shifted(info):
+            return Mock(st_ino=info.st_ino, st_dev=info.st_dev, st_nlink=info.st_nlink,
+                        st_size=info.st_size, st_mtime_ns=info.st_mtime_ns,
+                        st_ctime_ns=info.st_ctime_ns + 1)
+
+        with patch.object(os, "fstat", lambda fd: shifted(actual(fd))):
+            K.read_record.verify_capture(K.read_record.load_record(path))
+        initial = os.lstat(path)
+        with patch.object(os, "lstat", side_effect=[initial, shifted(initial)]), \
+                self.assertRaisesRegex(job_record.RecordError, "file changed"):
+            K.read_record.load_record(path)
+
     def test_equal_size_reference_cannot_claim_match_with_different_digest(self):
         ref = self.root / "baseline"
         ref.write_bytes(b"bb")
@@ -646,14 +662,22 @@ os._exit(73)
     def test_relative_cli_backup_path_survives_reopening(self):
         w = job_record.RecordWriter.start(self.directory, self.source, self.image, "fast",
                                           self.path)
+        self.addCleanup(w.close)
         job = K.JobEvidence("write", "fast")
-        job.observe("stage", dict(stage="backup-saved", path=os.path.relpath(self.backup),
+        # The checkout and the temporary folder can be on different Windows drives.
+        job.observe("stage", dict(stage="backup-saved", path=self.backup.name,
                                   bytes=len(self.image), sha256=job_record.digest(self.image)))
         job.observe("result", dict(what="write", ok=True))
-        w.finish(job.finish(0))
+        old_dir = os.getcwd()
+        try:
+            os.chdir(self.directory)
+            w.finish(job.finish(0))
+        finally:
+            os.chdir(old_dir)
         w.close()
-        self.assertEqual(job_record.load_record(self.path)["attempts"][-1]["outcome"]
-                         ["backup"]["path"], str(self.backup))
+        saved = job_record.load_record(self.path)["attempts"][-1]["outcome"]["backup"]["path"]
+        self.assertTrue(os.path.isabs(saved))
+        self.assertTrue(os.path.samefile(saved, self.backup))
 
     def test_record_scope_matches_actual_full_write_and_boot_boundary(self):
         self.assertEqual(job_record.IMAGE_BYTES, K.FLASH_SIZE)

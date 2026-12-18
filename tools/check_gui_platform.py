@@ -579,7 +579,9 @@ def deliver_verdict(app, events, code):
 def check_file_comparison(app, source, lang):
     # Finalize discarded Tk test windows on the event-loop thread before starting a worker.
     gc.collect()
-    app.compare_btn.invoke()
+    # Tcl otherwise parses "New" in "Courier New" as the point size.
+    with patch.object(G, "MONO_FAMILY", "Courier New"):
+        app.compare_btn.invoke()
     dialog = app._comparison
 
     def wait():
