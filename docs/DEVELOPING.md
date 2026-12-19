@@ -156,6 +156,8 @@ output and failure cleanup are in `tests/test_session.py`.
 One script, whichever platform you are on — a second builder is how the platform nobody
 built this week quietly stops producing a working artifact.
 
+Use Python 3.10 or newer to build a bundle. Running from source still supports Python 3.9.
+
 ```
 uv sync
 uv run python tools/build_exe.py

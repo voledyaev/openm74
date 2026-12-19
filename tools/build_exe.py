@@ -212,6 +212,9 @@ def package(app):
 
 
 def main():
+    if sys.version_info < (3, 10):
+        sys.exit("Building a bundle requires Python 3.10 or newer. "
+                 "Run uv run --python 3.15 python tools/build_exe.py")
     print("building for %s / %s (python %s, Tk from this interpreter)"
           % (sys.platform, platform.machine(), platform.python_version()))
     print("$ " + " ".join(CMD))

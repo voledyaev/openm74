@@ -60,7 +60,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb python3-tk libpython3-dev
-      - run: uv sync
+      - run: uv sync --locked
 
       # The same checks that guard a push guard a release. A build that ships is a worse
       # place to find out the stages did not travel than a build that does not.

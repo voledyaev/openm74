@@ -44,7 +44,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y python3-tk
-      - run: uv sync
+      - run: uv sync --locked
       - run: uv run --with ruff ruff check .
       - run: uv build
       - run: uv run python tools/check_package.py
@@ -89,7 +89,7 @@ jobs:
         run: |
           uv python install 3.15
           echo "UV_PYTHON=3.15" >> "$GITHUB_ENV"
-      - run: uv sync
+      - run: uv sync --locked
       # python3-tk is not optional here and is not a Python dependency: `uv sync` resolves
       # to the distribution's own python3, and Debian and Ubuntu ship tkinter as a separate
       # package, so without it every check in this job fails at `import tkinter`.

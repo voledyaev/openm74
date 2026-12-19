@@ -33,7 +33,7 @@ openm74-gui = "openm74.gui:main"
 
 [dependency-groups]
 dev = [
-    "pyinstaller>=6.22",
+    "pyinstaller>=6.22; python_version >= '3.10'",
 ]
 
 [build-system]
